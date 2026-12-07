@@ -195,10 +195,9 @@
   (let [conn (fresh-conn)]
     (define! conn "n" :t/name :db.type/string)
     (define! conn "a" :t/age :db.type/long)
-    (let [{:keys [tempids]} (api/transact conn [[:db/add "p" :t/name "Alice"]
-                                                [:db/add "p" :t/age 30]])
-          p (get tempids "p")
-          age-eid (api/entid (api/db conn) :t/age)]
+    (api/transact conn [[:db/add "p" :t/name "Alice"]
+                        [:db/add "p" :t/age 30]])
+    (let [age-eid (api/entid (api/db conn) :t/age)]
       (testing "retract and re-assert the ident: the attribute survives"
         (api/transact conn [[:db/retract age-eid :db/ident :t/age]
                             [:db/add age-eid :db/ident :t/age]])
@@ -339,7 +338,7 @@
         (api/transact conn [[:db.fn/cas eid :t/email "mine@x" "moved@x"]])
         (let [db (api/db conn)]
           (is (= eid (ffirst (api/q '[:find ?e :where [?e :t/email "moved@x"]] db))))
-          (is (empty? (api/q '[:find ?e :where [?e :t/email "mine@x"]] db)))))))
+          (is (empty? (api/q '[:find ?e :where [?e :t/email "mine@x"]] db))))))))
 
 
 (deftest unique-identity-upserts-onto-the-existing-entity
@@ -437,7 +436,7 @@
         (is (seq (api/datoms db :eavt [friend]))))
       (testing "retracting a second time is a noop (only the stamp)"
         (let [{:keys [tx-data]} (api/transact conn [[:db.fn/retractEntity order]])]
-          (is (= [:db/txInstant] (mapv :a tx-data)))))))))
+          (is (= [:db/txInstant] (mapv :a tx-data))))))))
 
 ;; ---- transaction functions (story 17, ADR-0004) -------------------------------
 
