@@ -279,3 +279,43 @@
         (api/transact conn [[:db/add [:person/email] :person/name "G"]])))
     (testing "nothing from a refused lookup ref lands"
       (is (empty? (api/q '[:find ?n :where [?e :person/name ?n]] (api/db conn)))))))
+
+;; ---- concurrency ------------------------------------------------------------
+
+(deftest concurrent-transactions-serialize-without-loss
+  (let [conn (fresh-conn)
+        schema-report (install-person-schema! conn)
+        t0 (:t schema-report)
+        workers 8
+        per-worker 25
+        total (* workers per-worker)
+        gate (java.util.concurrent.CountDownLatch. 1)
+        futs (mapv (fn [w]
+                     (future
+                       (.await gate)
+                       (mapv (fn [i]
+                               (try
+                                 {:ok (api/transact conn
+                                                    [[:db/add (str "e-" w "-" i)
+                                                      :person/name (str w "-" i)]])}
+                                 (catch Throwable t
+                                   {:err t})))
+                             (range per-worker))))
+                   (range workers))
+        _ (.countDown gate)
+        results (mapcat deref futs)
+        errors (keep :err results)
+        reports (keep :ok results)
+        ts (mapv :t reports)
+        expected (set (for [w (range workers) i (range per-worker)]
+                        (str w "-" i)))
+        db-now (api/db conn)
+        got (set (map first (api/q '[:find ?n :where [_ :person/name ?n]]
+                                   db-now)))]
+    (is (empty? errors) (pr-str (mapv ex-message errors)))
+    (is (= total (count reports)))
+    (is (= total (count (distinct ts))))
+    (is (= (inc t0) (apply min ts)))
+    (is (= (+ t0 total) (apply max ts)))
+    (is (= (+ t0 total) (or (api/db-t db-now) (:t db-now))))
+    (is (= expected got))))

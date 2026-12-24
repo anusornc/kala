@@ -67,7 +67,7 @@
 ;; ---- since -------------------------------------------------------------------
 
 (deftest since-exposes-only-newer-facts
-  (let [{:keys [conn alice tx2 tx3]} (load-fixture!)
+  (let [{:keys [conn alice tx2]} (load-fixture!)
         db-now (api/db conn)
         db-since (api/since db-now tx2)]
     (testing "facts from tx3 are visible"
@@ -117,7 +117,7 @@
     (is (= before (log-count)))))
 
 (deftest since-accepts-raw-t-counters
-  (let [{:keys [conn tx2 tx3]} (load-fixture!)
+  (let [{:keys [conn tx2]} (load-fixture!)
         t2 (eid/eid->t tx2)
         db-since (api/since (api/db conn) t2)]
     (testing "raw t counter normalizes to the same view as the tx eid"
@@ -161,7 +161,8 @@
               (append-log [_ entry] (storage/append-log s entry))
               (log-scan [_ from-t to-t]
                 (swap! scans inc)
-                (storage/log-scan s from-t to-t)))]
+                (storage/log-scan s from-t to-t))
+              (prune-log! [_ up-to-t] (storage/prune-log! s up-to-t)))]
     [scans spy]))
 
 (deftest as-of-and-history-do-not-rescan-storage-at-a-repeated-t
@@ -256,3 +257,61 @@
         (is (= db rebuilt))
         (is (= age-eid (api/entid db :person/age)))
         (is (= age-eid (api/entid rebuilt :person/age)))))))
+
+(defn- capture-eavt-ref
+  "Invoke f in its own frame and return a WeakReference to the resulting db's
+  :kala.core/eavt index, ensuring no local binding retains the db or index."
+  [f]
+  (java.lang.ref.WeakReference. (:kala.core/eavt (f))))
+
+(deftest replay-cache-is-bounded-and-evicts-old-entries-while-conn-is-alive
+  (let [[scans spy] (counting-storage (memory/empty-storage))
+        conn (api/connect {:storage spy})
+        cap (or (some-> (ns-resolve 'kala.time-travel 'max-replay-entries) deref) 64)
+        n (+ cap 20)]
+    (define! conn "n" :person/name :db.type/string)
+    (let [ts (mapv (fn [i]
+                     (:t (api/transact conn [[:db/add (str "p" i) :person/name (str "p" i)]])))
+                   (range n))
+          _ (api/transact conn [[:db/add "final" :person/name "final"]])
+          early-t (first ts)
+          recent-t (last ts)
+          early-as-of-ref (capture-eavt-ref #(api/as-of (api/db conn) early-t))
+          early-hist-ref (capture-eavt-ref #(api/history (api/as-of (api/db conn) early-t)))]
+      ;; Exercise > cap distinct entries so the early ones are evicted
+      (doseq [t (rest ts)]
+        (api/as-of (api/db conn) t))
+      (api/history (api/db conn))
+      (reset! scans 0)
+      (System/gc)
+      (let [collected? (fn [^java.lang.ref.WeakReference r]
+                         (loop [i 0]
+                           (or (nil? (.get r))
+                               (when (< i 50)
+                                 (System/gc)
+                                 (when (pos? i)
+                                   (byte-array (* 4 1024 1024)))
+                                 (recur (inc i))))))]
+        (is (collected? early-as-of-ref)
+            "earliest as-of index should be evicted and GC-reclaimable while conn is alive")
+        (is (collected? early-hist-ref)
+            "earliest history index should be evicted and GC-reclaimable while conn is alive"))
+      ;; Recent entries remain cached across repeated calls with zero rescans
+      (let [before @scans]
+        (is (some? (api/as-of (api/db conn) recent-t)))
+        (let [after-as-of @scans]
+          (is (some? (api/as-of (api/db conn) recent-t)))
+          (is (= after-as-of @scans) "repeated recent as-of hits cache without rescanning"))
+        (is (some? (api/history (api/db conn))))
+        (let [after-hist @scans]
+          (is (some? (api/history (api/db conn))))
+          (is (= after-hist @scans) "repeated recent history hits cache without rescanning"))
+        (is (zero? before)))
+      ;; Evicted early t still replays accurately on demand
+      (reset! scans 0)
+      (let [early-db (api/as-of (api/db conn) early-t)
+            names (set (map first (api/q '[:find ?n :where [_ :person/name ?n]] early-db)))]
+        (is (= #{"p0"} names))
+        (is (= 1 @scans) "evicted early as-of cleanly re-replays on demand"))
+      ;; Keep conn strongly reachable past all GC assertions
+      (is (pos? (api/db-t (api/db conn)))))))

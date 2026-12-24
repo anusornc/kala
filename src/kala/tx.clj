@@ -445,10 +445,11 @@
                                   {:op op :source source})))
             f (try (binding [*ns* @fn-env-ns] (eval form))
                    (catch Exception e
-                     (core/err :transact/bad-tx-fn
-                               (str "Transaction function source does not compile: "
-                                    (.getMessage (or (ex-cause e) e)))
-                               {:op op :source source})))]
+                     (let [^Throwable cause (or (ex-cause e) e)]
+                       (core/err :transact/bad-tx-fn
+                                 (str "Transaction function source does not compile: "
+                                      (.getMessage cause))
+                                 {:op op :source source}))))]
         (when-not (ifn? f)
           (core/err :transact/bad-tx-fn
                     "Transaction function source must evaluate to a function"
@@ -760,10 +761,11 @@
   :db-after, :tx-data, and :tempids. Appends to the storage log and swaps
   the connection atom."
   [conn tx-data]
-  (let [{:keys [db-after t raw-datoms] :as report} (transact-report @conn tx-data)]
-    (storage/append-log (::core/storage db-after)
-                        {:t t
-                         :datoms (mapv (fn [^Datom d] [(.e d) (.a d) (.v d) (.tx d) (.added d)])
-                                       raw-datoms)})
-    (reset! conn db-after)
-    (dissoc report :raw-datoms)))
+  (locking conn
+    (let [{:keys [db-after t raw-datoms] :as report} (transact-report @conn tx-data)]
+      (storage/append-log (::core/storage db-after)
+                          {:t t
+                           :datoms (mapv (fn [^Datom d] [(.e d) (.a d) (.v d) (.tx d) (.added d)])
+                                         raw-datoms)})
+      (reset! conn db-after)
+      (dissoc report :raw-datoms))))
