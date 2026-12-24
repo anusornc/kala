@@ -184,6 +184,47 @@
                               {:kala/error :monitor/bad-arg :arg a})))
       m)))
 
+(defn parse-attach
+  "Parse an --attach target of the form HOST:PORT, HOST:PORT:TOKEN,
+   [IPv6]:PORT, or [IPv6]:PORT:TOKEN into {:host host :port port} (plus
+   :token when present). Tokens may contain ':'; host must be non-blank
+   without whitespace, port must be 1..65535, and a ':' token separator
+   must be followed by a non-empty token."
+  [s]
+  (when-not (and (string? s) (not (str/blank? s)))
+    (core/err :monitor/bad-arg
+              "attach must be HOST:PORT[:TOKEN] or [IPv6]:PORT[:TOKEN]"
+              {:attach s}))
+  (let [s ^String s
+        [host port-str token]
+        (if (str/starts-with? s "[")
+          (if-let [[_ h p tok] (re-matches #"\[([^\[\]]+)\]:([^:]+)(?::(.*))?" s)]
+            [h p tok]
+            (core/err :monitor/bad-arg
+                      "malformed bracketed attach target; expected [IPv6]:PORT[:TOKEN]"
+                      {:attach s}))
+          (if-let [[_ h p tok] (re-matches #"([^:\[\]]+):([^:]+)(?::(.*))?" s)]
+            [h p tok]
+            (core/err :monitor/bad-arg
+                      "attach must be HOST:PORT[:TOKEN] or [IPv6]:PORT[:TOKEN]"
+                      {:attach s})))]
+    (when (or (str/blank? host) (re-find #"\s" host))
+      (core/err :monitor/bad-arg
+                "attach host must not be blank or contain whitespace"
+                {:attach s}))
+    (let [port (when (re-matches #"\d+" port-str)
+                 (parse-long port-str))]
+      (when-not (and port (<= 1 port 65535))
+        (core/err :monitor/bad-arg
+                  "attach port must be an integer between 1 and 65535"
+                  {:attach s :port port-str}))
+      (when (and (some? token) (empty? token))
+        (core/err :monitor/bad-arg
+                  "attach token after ':' must not be empty"
+                  {:attach s}))
+      (cond-> {:host host :port port}
+        (some? token) (assoc :token token)))))
+
 (defn -main [& args]
   (let [{:keys [store attach seed port]} (parse-args args)
         ;; connect: own a transactor over the store, or ride a running one
@@ -195,10 +236,9 @@
              (:port t)
              (:stop! t)])
           attach
-          (let [[host p token] (str/split attach #":")]
-            [(client/connect (cond-> {:host host :port (parse-long p)}
-                               token (assoc :token token)))
-             (parse-long p)
+          (let [{:keys [port] :as opts} (parse-attach attach)]
+            [(client/connect opts)
+             port
              nil])
           :else
           (throw (ex-info "give the monitor a store (--store PATH) or a transactor (--attach HOST:PORT[:TOKEN])"
@@ -213,7 +253,7 @@
                              (reset! head t))))]
     (when seed (seed! conn) (reset! head (:t (client/db conn))))
     (reset! state {:conn conn :head head})
-    (let [server (HttpServer/create (InetSocketAddress. "127.0.0.1" port) 0)
+    (let [server (HttpServer/create (InetSocketAddress. "127.0.0.1" (int port)) 0)
           table (partition 2 (endpoint-table state))]
       (doseq [[path h] table]
         (.createContext server path h))

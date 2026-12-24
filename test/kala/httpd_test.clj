@@ -146,3 +146,71 @@
                       kind's 400 envelope, pinned one deftest up"
               (is (thrown? IllegalArgumentException
                            (httpd/parse-params "t=%zz"))))))))))
+
+(deftest parse-attach-parses-host-port-ipv6-and-colon-tokens
+  (testing "valid HOST:PORT and HOST:PORT:TOKEN including colons in token"
+    (let [r (monitor/parse-attach "127.0.0.1:4334")]
+      (is (= {:host "127.0.0.1" :port 4334} r))
+      (is (not (contains? r :token))))
+    (is (= {:host "localhost" :port 1}
+           (monitor/parse-attach "localhost:1")))
+    (is (= {:host "tx.example.com" :port 65535}
+           (monitor/parse-attach "tx.example.com:65535")))
+    (is (= {:host "127.0.0.1" :port 4334 :token "secret"}
+           (monitor/parse-attach "127.0.0.1:4334:secret")))
+    (is (= {:host "127.0.0.1" :port 4334 :token "tok:with:colons"}
+           (monitor/parse-attach "127.0.0.1:4334:tok:with:colons")))
+    (is (= {:host "127.0.0.1" :port 4334 :token "a::b"}
+           (monitor/parse-attach "127.0.0.1:4334:a::b")))
+    (is (= {:host "127.0.0.1" :port 4334 :token ":"}
+           (monitor/parse-attach "127.0.0.1:4334::"))))
+  (testing "valid [IPv6]:PORT and [IPv6]:PORT:TOKEN"
+    (let [r (monitor/parse-attach "[::1]:4334")]
+      (is (= {:host "::1" :port 4334} r))
+      (is (not (contains? r :token))))
+    (is (= {:host "2001:db8::1" :port 4334 :token "secret"}
+           (monitor/parse-attach "[2001:db8::1]:4334:secret")))
+    (is (= {:host "::1" :port 4334 :token "tok:with:colons"}
+           (monitor/parse-attach "[::1]:4334:tok:with:colons")))
+    (is (= {:host "::1" :port 4334 :token "a::b"}
+           (monitor/parse-attach "[::1]:4334:a::b"))))
+  (testing "malformed attach targets raise :monitor/bad-arg instead of NPE"
+    (doseq [bad [nil "" "   "
+                 "127.0.0.1" "[::1]"
+                 ":4334" " :4334" "[]:4334" "[   ]:4334" "[ ::1]:4334" "127.0.0.1 :4334"
+                 "::1:4334" "fe80::1:4334" "2001:db8::1:4334"
+                 "[::1:4334" "::1]:4334" "foo]:4334" "[::1]4334"
+                 "127.0.0.1:0" "127.0.0.1:-1" "127.0.0.1:65536" "127.0.0.1:abc"
+                 "127.0.0.1:" "127.0.0.1:+4334"
+                 "[::1]:0" "[::1]:65536" "[::1]:abc" "[::1]:"
+                 "127.0.0.1:4334:" "[::1]:4334:"]]
+      (let [ex (try (monitor/parse-attach bad) nil
+                    (catch clojure.lang.ExceptionInfo e e))]
+        (is (some? ex) (str "expected ex-info for " (pr-str bad)))
+        (is (= :monitor/bad-arg (:kala/error (ex-data ex)))
+            (str "expected :monitor/bad-arg for " (pr-str bad)))))))
+
+(deftest attach-with-colon-token-connects-to-live-transactor
+  (let [token "tok:with:colons"
+        t (tx/start! {:storage :memory :port 0 :token token})]
+    (try
+      (let [opts (monitor/parse-attach (str "127.0.0.1:" (:port t) ":" token))
+            conn (client/connect opts)]
+        (try
+          (is (= token (:token opts)))
+          (let [state (atom {:conn conn :head (atom 1)})
+                handlers (apply hash-map (monitor/endpoint-table state))]
+            (with-server handlers
+              (fn [port]
+                (let [{:keys [status body]} (get! port "/api/graph" "")]
+                  (is (= 200 status))
+                  (is (str/starts-with? body "{\"ok\":true,"))))))
+          (finally
+            (client/close conn))))
+      (let [bad-opts (monitor/parse-attach (str "127.0.0.1:" (:port t) ":tok"))
+            ex (try (client/connect bad-opts) nil
+                    (catch clojure.lang.ExceptionInfo e e))]
+        (is (some? ex))
+        (is (= :protocol/unauthorized (:kala/error (ex-data ex)))))
+      (finally
+        ((:stop! t))))))

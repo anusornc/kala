@@ -9,7 +9,8 @@
             [kala.eid :as eid]
             [kala.memory :as memory]
             [kala.monitor.graph :as graph]
-            [kala.test-util :refer [fresh-conn]]))
+            [kala.test-util :as test-util :refer [fresh-conn]])
+  (:import (kala.client RemoteDb)))
 
 (defn- ready-conn
   "A conn with the monitor fixture vocabulary (:dev/title card-one string,
@@ -136,7 +137,7 @@
 (deftest scope-narrows-the-drawing
   (let [conn (ready-conn)
         {:keys [turns eids sessions]} (seeded-store! conn)
-        [t1 t2 t3 t4 t5] (map :t turns)]
+        [t1 _t2 _t3 t4 t5] (map :t turns)]
     (testing "as-of pins the whole derivation to a belief state"
       (let [g (graph/graph (api/db conn) {:as-of t1})]
         (is (= t1 (:t g)))
@@ -158,7 +159,7 @@
                (set (map :id (:entities g)))))))
     (testing "cap: the newest turns keep their entities until the budget is spent"
       (let [conn2 (ready-conn)
-            s (memory/session conn2 {:id "run-many"})
+            _s (memory/session conn2 {:id "run-many"})
             ts (doall (for [i (range 10)]
                         (memory/record conn2 "run-many"
                                        [{:db/id (str "x" i) :dev/title (str "entity " i)}])))
@@ -252,3 +253,175 @@
     (testing "the trail's session column is the turn node's session"
       (doseq [[t _a _v _added s] trail]
         (is (= s (session-of-turn t)))))))
+
+;; ---- A5.1 wire-read narrowing & parity --------------------------------------
+
+(defn- with-caller-reads
+  [f]
+  (let [caller-thread (Thread/currentThread)
+        caller-db? (fn [d]
+                     (and (identical? caller-thread (Thread/currentThread))
+                          (= (= :client test-util/*access-mode*)
+                             (instance? RemoteDb d))))
+        reads (atom [])
+        history-dbs (atom [])
+        orig-datoms api/datoms
+        orig-entid api/entid
+        orig-q api/q
+        orig-history api/history]
+    (with-redefs [api/history (fn [d]
+                                (let [h (orig-history d)]
+                                  (when (caller-db? d)
+                                    (swap! history-dbs conj h))
+                                  h))
+                  api/datoms (fn [d index components]
+                               (when (caller-db? d)
+                                 (let [hist? (if (instance? RemoteDb d)
+                                               (= :history (:mode d))
+                                               (boolean (some #(identical? d %) @history-dbs)))]
+                                   (swap! reads conj {:op :datoms
+                                                      :history? hist?
+                                                      :index index
+                                                      :components components})))
+                               (orig-datoms d index components))
+                  api/entid (fn [d ident]
+                              (when (caller-db? d)
+                                (swap! reads conj {:op :entid :ident ident}))
+                              (orig-entid d ident))
+                  api/q (fn [q & inputs]
+                          (let [d (first inputs)]
+                            (when (caller-db? d)
+                              (swap! reads conj {:op :q :query q :inputs (rest inputs)})))
+                          (apply orig-q q inputs))]
+      (let [res (f)]
+        {:result res :reads @reads}))))
+
+(deftest entity-trail-narrows-wire-reads-and-preserves-parity
+  (testing "seeded memory store: targeted :eavt [eid] + targeted :memory/session q"
+    (let [conn (ready-conn)
+          {:keys [turns eids sessions]} (seeded-store! conn)
+          [t1 t2 t3] (map :t turns)
+          p1 (get eids "p1")
+          db (api/db conn)]
+      (let [{:keys [result reads]} (with-caller-reads #(graph/entity-trail db p1))
+            datom-reads (filter #(= :datoms (:op %)) reads)
+            entid-reads (filter #(= :entid (:op %)) reads)
+            q-reads (filter #(= :q (:op %)) reads)]
+        (is (= #{[t1 ":dev/title" "\"Ada\"" true (get sessions "run-a")]
+                 [t2 ":dev/title" "\"Ada Lovelace\"" true (get sessions "run-a")]
+                 [t2 ":dev/title" "\"Ada\"" false (get sessions "run-a")]
+                 [t3 ":dev/note" "\"analytical engine\"" true (get sessions "run-a")]}
+               (set result)))
+        (is (= [{:op :datoms :history? true :index :eavt :components [p1]}] datom-reads))
+        (is (= [{:op :entid :ident :memory/session}] entid-reads))
+        (is (= 1 (count q-reads)))
+        (is (= [(into #{} (map #(eid/tx-eid (first %))) result)]
+               (mapv set (:inputs (first q-reads))))
+            "only the tx eids present in p1's trail are queried for :memory/session")
+        (is (not-any? #(= [] (:components %)) datom-reads)))
+      (let [{:keys [result reads]} (with-caller-reads #(graph/entity-trail (api/as-of db t2) p1))
+            datom-reads (filter #(= :datoms (:op %)) reads)]
+        (is (= #{[t1 ":dev/title" "\"Ada\"" true (get sessions "run-a")]
+                 [t2 ":dev/title" "\"Ada Lovelace\"" true (get sessions "run-a")]
+                 [t2 ":dev/title" "\"Ada\"" false (get sessions "run-a")]}
+               (set result)))
+        (is (= [{:op :datoms :history? true :index :eavt :components [p1]}] datom-reads)))
+      (let [{:keys [result reads]} (with-caller-reads #(graph/entity-trail db 999999))]
+        (is (= [] result))
+        (is (= [{:op :datoms :history? true :index :eavt :components [999999]}] reads)
+            "nonexistent eid issues no entid or q calls"))
+      (let [{:keys [result reads]} (with-caller-reads #(graph/entity-trail db nil))]
+        (is (= [] result))
+        (is (= [] reads) "non-int eid short-circuits before any wire call"))))
+  (testing "empty store: no :eavt [] and no entid/q"
+    (let [conn (fresh-conn)
+          {:keys [result reads]} (with-caller-reads #(graph/entity-trail (api/db conn) 12345))]
+      (is (= [] result))
+      (is (= [{:op :datoms :history? true :index :eavt :components [12345]}] reads))))
+  (testing "non-memory store with retractions: short-circuits at entid => nil with 0 q calls"
+    (let [conn (fresh-conn)]
+      (api/transact conn [[:db/add "a" :db/ident :item/name]
+                          [:db/add "a" :db/valueType :db.type/string]
+                          [:db/add "a" :db/cardinality :db.cardinality/one]
+                          [:db/add "b" :db/ident :item/tag]
+                          [:db/add "b" :db/valueType :db.type/string]
+                          [:db/add "b" :db/cardinality :db.cardinality/many]])
+      (let [r1 (api/transact conn [{:db/id "x" :item/name "alpha" :item/tag ["one" "two"]}])
+            x (get-in r1 [:tempids "x"])
+            r2 (api/transact conn [[:db/retract x :item/tag "one"]])
+            db (api/db conn)]
+        (let [{:keys [result reads]} (with-caller-reads #(graph/entity-trail db x))]
+          (is (= #{[(:t r1) ":item/name" "\"alpha\"" true nil]
+                   [(:t r1) ":item/tag" "\"one\"" true nil]
+                   [(:t r1) ":item/tag" "\"two\"" true nil]
+                   [(:t r2) ":item/tag" "\"one\"" false nil]}
+                 (set result)))
+          (is (= [{:op :datoms :history? true :index :eavt :components [x]}
+                  {:op :entid :ident :memory/session}]
+                 reads)))
+        (let [{:keys [result reads]} (with-caller-reads #(graph/entity-trail (api/as-of db (:t r1)) x))]
+          (is (= #{[(:t r1) ":item/name" "\"alpha\"" true nil]
+                   [(:t r1) ":item/tag" "\"one\"" true nil]
+                   [(:t r1) ":item/tag" "\"two\"" true nil]}
+                 (set result)))
+          (is (zero? (count (filter #(= :q (:op %)) reads)))))))))
+
+(deftest graph-narrows-wire-reads-and-preserves-parity
+  (testing "seeded memory store: zero live :eavt [], zero q, targeted entity :eavt [e]"
+    (let [conn (ready-conn)
+          seeded (seeded-store! conn)
+          {:keys [turns]} seeded
+          [t1 t2] (map :t turns)
+          _ (memory/session conn {:id "run-empty"})
+          db (api/db conn)]
+      (doseq [scope [{} {:as-of t2} {:session "run-a"} {:window 2} {:cap 6}]]
+        (let [{:keys [result reads]} (with-caller-reads #(graph/graph db scope))
+              datom-reads (filter #(= :datoms (:op %)) reads)
+              live-eavt (filter #(and (not (:history? %)) (= :eavt (:index %))) datom-reads)
+              expected-eids (into #{} (map #(parse-long (subs (:id %) 1))) (:entities result))]
+          (is (zero? (count (filter #(= :q (:op %)) reads)))
+              (str "no api/q calls for scope " scope))
+          (is (not-any? #(= [] (:components %)) live-eavt)
+              (str "no live :eavt [] scan for scope " scope))
+          (is (= expected-eids (into #{} (map (comp first :components)) live-eavt))
+              (str "only drawn entities read via :eavt [e] for scope " scope))
+          (is (every? #(and (= :aevt (:index %)) (= 1 (count (:components %))))
+                      (filter #(and (not (:history? %)) (= :aevt (:index %))) datom-reads)))))
+      (testing "empty session short-circuits before history and per-entity :eavt reads"
+        (let [{:keys [result reads]} (with-caller-reads #(graph/graph db {:session "run-empty"}))]
+          (is (= [] (:turns result) (:entities result) (:edges result)))
+          (is (not-any? #(= :eavt (:index %)) (filter #(= :datoms (:op %)) reads)))))
+      (testing "as-of before memory/install succeeds without querying :memory.* attributes"
+        (let [t-vocab (dec (:t (first turns)))
+              ;; find bootstrap or vocab t (t <= 2 has no :memory/* attributes)
+              {:keys [result reads]} (with-caller-reads #(graph/graph db {:as-of 2}))
+              aevt-attrs (into #{} (comp (filter #(= :aevt (:index %)))
+                                         (map (comp first :components)))
+                               reads)]
+          (is (= [] (:sessions result) (:entities result) (:edges result)))
+          (is (not-any? #(= "memory" (namespace %)) aevt-attrs))
+          (is (< t-vocab t1) "sanity check")))))
+  (testing "empty store and non-memory store with fully-retracted entity"
+    (let [empty-conn (fresh-conn)
+          {:keys [result reads]} (with-caller-reads #(graph/graph (api/db empty-conn) {}))]
+      (is (= 1 (:t result)))
+      (is (= [] (:sessions result) (:entities result) (:edges result)))
+      (is (not-any? #(and (not (:history? %)) (= :eavt (:index %)))
+                    (filter #(= :datoms (:op %)) reads))))
+    (let [conn (fresh-conn)]
+      (api/transact conn [[:db/add "a" :db/ident :item/name]
+                          [:db/add "a" :db/valueType :db.type/string]
+                          [:db/add "a" :db/cardinality :db.cardinality/one]])
+      (let [r1 (api/transact conn [{:db/id "x" :item/name "ephemeral"}])
+            x (get-in r1 [:tempids "x"])
+            _ (api/transact conn [[:db/retract x :item/name "ephemeral"]])
+            {:keys [result reads]} (with-caller-reads #(graph/graph (api/db conn) {}))
+            aevt-attrs (into #{} (comp (filter #(= :aevt (:index %)))
+                                       (map (comp first :components)))
+                             reads)]
+        (is (= [] (:sessions result)))
+        (is (every? #(nil? (:session %)) (:turns result)))
+        (is (= [{:id (str "e" x) :label (str "e" x) :kind nil}] (:entities result)))
+        (is (not-any? #(= "memory" (namespace %)) aevt-attrs))
+        (is (not-any? #(and (not (:history? %)) (= :eavt (:index %)) (= [] (:components %)))
+                      (filter #(= :datoms (:op %)) reads)))))))
