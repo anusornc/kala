@@ -80,12 +80,13 @@
   (memory/context (db state) (memory/context-opts args)))
 
 (defn- tx-data-arg!
-  "record's tx-data: an EDN string holding ONE vector of ops. Agents write
-  the ops as several top-level forms more often than anything else —
-  `edn/read-string` would silently take the first and drop the rest, so
-  read them all: multiple op vectors wrap into the one vector `record`
-  wants; anything else that fails to be a single vector raises with the
-  expected shape spelled out (the trial's `:transact/bad-op` wrinkle)."
+  "record's tx-data: an EDN string holding ONE vector of ops (or a single
+  op vector, or several top-level op vectors). Agents write a single bare
+  op vector or several top-level forms more often than the outer-bracketed
+  vector — `edn/read-string` would silently drop trailing forms, so read
+  them all: a single bare op vector (keyword head) or multiple op vectors
+  wrap into the vector `record` wants; anything else that fails to be a
+  single vector raises :mcp/bad-edn with the expected shape spelled out."
   [v]
   (when (nil? v) (bad-arg! "record" :tx-data "is required (an EDN string)"))
   (when-not (string? v)
@@ -95,8 +96,8 @@
   (let [forms (try
                 (loop [r (PushbackReader. (StringReader. v))
                        out []]
-                  (let [form (edn/read {:eof nil} r)]
-                    (if (nil? form) out (recur r (conj out form)))))
+                  (let [form (edn/read {:eof ::eof} r)]
+                    (if (= ::eof form) out (recur r (conj out form)))))
                 (catch Exception e
                   (core/err :mcp/bad-edn
                             "record: tx-data is not readable EDN"
@@ -104,7 +105,10 @@
                              :message (.getMessage e)})))]
     (cond
       (and (= 1 (count forms)) (vector? (first forms)))
-      (first forms)
+      (let [v1 (first forms)]
+        (if (keyword? (first v1))
+          [v1]
+          v1))
 
       (and (pos? (count forms)) (every? vector? forms))
       (vec forms)
@@ -135,19 +139,35 @@
                  (memory/read-opts {:pattern (if pattern (edn-arg! "read" :pattern pattern) nil)
                                     :as-of as-of}))))
 
+(defn- history-entity!
+  [d entity]
+  (when (some? entity)
+    (cond
+      (int? entity) (long entity)
+      (string? entity)
+      (let [ident (edn-arg! "history" :entity entity)]
+        (when-not (keyword? ident)
+          (bad-arg! "history" :entity "must be an integer eid or an EDN keyword ident string (like \":proj/kala\")"))
+        (or (api/entid d ident)
+            (bad-arg! "history" :entity (str "unknown ident " ident))))
+      :else
+      (bad-arg! "history" :entity "must be an integer eid or an EDN keyword ident string (like \":proj/kala\")"))))
+
 (defn- tool-history
   [state {:keys [scope entity session-id attrs from-t to-t as-of limit]}]
   (when (nil? scope) (bad-arg! "history" :scope "is required (:entity or :session)"))
   (when-not (string? scope) (bad-arg! "history" :scope "must be a string"))
-  (memory/history (db state)
-                  (memory/history-opts {:scope scope
-                                        :entity entity
-                                        :session-id session-id
-                                        :attrs (if attrs (edn-arg! "history" :attrs attrs) nil)
-                                        :from-t from-t
-                                        :to-t to-t
-                                        :as-of as-of
-                                        :limit limit})))
+  (let [d (db state)
+        eid (history-entity! d entity)]
+    (memory/history d
+                    (memory/history-opts {:scope scope
+                                          :entity eid
+                                          :session-id session-id
+                                          :attrs (if attrs (edn-arg! "history" :attrs attrs) nil)
+                                          :from-t from-t
+                                          :to-t to-t
+                                          :as-of as-of
+                                          :limit limit}))))
 
 (defn- tool-turns
   [state {:keys [session-id as-of limit]}]
@@ -179,7 +199,7 @@
    {:name "record"
     :description "Record one turn of memory: tx-data becomes exactly one transaction attributed to this session. Returns the turn's t and ordinal plus resolved tempids. To cite an earlier turn use its :tx value (a tx entity id) — never its t. New vocabulary registers and applies in the same transaction; to address an existing entity by a unique attribute, register-and-upsert via a tempid carrying the unique value, or resolve its eid with the read tool first."
     :inputSchema (schema {:required [:tx-data]
-                          :props {"tx-data" {:type "string" :description "EDN vector of transaction ops, e.g. \"[:db/add :proj/kala :proj/note \\\"hello\\\"]\" — an ident in the :e slot is that entity; the string \"datomic.tx\" in a ref position cites this turn"}}})}
+                          :props {"tx-data" {:type "string" :description "EDN vector of transaction ops, e.g. \"[[:db/add :proj/kala :proj/note \\\"hello\\\"]]\" — an ident in the :e slot is that entity; the string \"datomic.tx\" in a ref position cites this turn"}}})}
    {:name "recall"
     :description "Run a Datalog query over memory — joins included. List results are capped and any cap is reported."
     :inputSchema (schema {:required [:query]
@@ -197,7 +217,7 @@
     :description "The provenance trail: every assertion and retraction of one entity (the correction trail), or every datom one session wrote."
     :inputSchema (schema {:required [:scope]
                           :props {"scope" {:type "string" :description "EDN keyword: :entity or :session"}
-                                  "entity" {:type "integer" :description "entity id (for :entity scope)"}
+                                  "entity" {:type ["integer" "string"] :description "entity id, or an EDN ident string like \":proj/kala\" (for :entity scope)"}
                                   "session-id" {:type "string" :description "session id (required for :session scope)"}
                                   "attrs" {:type "string" :description "EDN collection narrowing :entity scope to attributes"}
                                   "from-t" {:type "integer" :description "inclusive lower t bound"}
