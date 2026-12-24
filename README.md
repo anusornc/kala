@@ -1,7 +1,7 @@
 # Kala · กาล
 
 Kala (Pali–Sanskrit–Thai: "time, era") — a time-traveling Datalog database.
-An independent, clean-room, open-source (EPL-1.0) reimplementation of
+An independent, clean-room, open-source (Apache-2.0) reimplementation of
 [Datomic](https://docs.datomic.com)'s architecture in Clojure on the JVM: a
 transactor that serializes writes into an append-only log, an embedded peer
 library with in-memory indexes, a remote client library, Datalog queries, the
@@ -19,7 +19,7 @@ clojure -M:test          # full matrix: {peer, client} x {memory, file} + backen
 e2e.sh                   # project E2E: transactor SIGKILL crash-recovery over real
                          #   processes, release jar, demo, web demo, MCP server
                          #   (all|transactor|release|demo|web|mcp)
-clojure -T:build jar     # build the release jar (EPL-1.0 notices included)
+clojure -T:build jar     # build the release jar (Apache-2.0 notices included)
 clojure -T:build mcp-jar # build the kala-mcp server artifact (separate jar)
 ```
 
@@ -295,4 +295,4 @@ What that deliberately does not include:
 
 ## License
 
-[EPL-1.0](LICENSE) — the same license Nubank chose for Datomic itself and the Clojure ecosystem standard.
+[Apache-2.0](LICENSE) — permissive open-source license with an explicit patent grant (note: prior releases `v0.1.0`–`v0.5.0` were published under EPL-1.0).
