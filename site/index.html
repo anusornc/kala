@@ -3,70 +3,233 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Kala · agent memory you can see</title>
-<link rel="stylesheet" href="/graph-view.css">
-<link rel="stylesheet" href="/site.css">
+<title>Kala · กาล — Time-Traveling Datalog Database</title>
+<meta name="description" content="An independent, clean-room, Apache-2.0 reimplementation of Datomic's architecture in Clojure on the JVM — with built-in AI agent memory, MCP server, and live knowledge graph monitor.">
+<meta property="og:title" content="Kala · กาล — Time-Traveling Datalog Database">
+<meta property="og:description" content="Most databases forget the past. Kala remembers every moment. Open-source (Apache-2.0) Clojure/JVM Datalog DB with AI agent memory & MCP server.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://anusornc.github.io/kala/">
+<link rel="stylesheet" href="./graph-view.css">
+<link rel="stylesheet" href="./site.css">
 </head>
 <body>
-<header>
-  <h1>Kala <span class="thin">· agent memory you can see</span></h1>
+
+<header class="site-header">
+  <a class="brand" href="#top">
+    <span class="brand-dot"></span>
+    <span>Kala <span class="brand-th">· กาล</span></span>
+  </a>
   <nav class="links">
-    <a href="https://github.com/anusornc/kala">GitHub</a>
-    <a href="https://github.com/anusornc/kala/blob/main/docs/wire-protocol.md">wire protocol</a>
-    <a href="https://github.com/anusornc/kala/blob/main/docs/agent-ops.md">agent ops</a>
+    <a href="#features">Features</a>
+    <a href="#explorer">Explorer</a>
+    <a href="#quickstart">Quickstart</a>
+    <a href="#benchmarks">Benchmarks</a>
+    <a href="https://github.com/anusornc/kala/blob/main/docs/wire-protocol.md">Protocol</a>
     <a href="https://github.com/anusornc/kala/blob/main/docs/adr/">ADRs</a>
+    <a class="nav-cta" href="https://github.com/anusornc/kala">GitHub</a>
   </nav>
 </header>
 
-<section class="hero">
-  <p class="lede">Kala is a clean-room reimplementation of Datomic's architecture
-  with a memory layer for agents: every run of an agent records <b>turns</b> —
-  exactly one transaction each — attributed to a <b>session</b>, citing the turns
-  they derived from. Corrections never delete: the old belief stays in history,
-  so an agent's belief state is addressable at any point in time.</p>
-  <p class="sub">This page is a <b>static snapshot explorer</b> — the same knowledge
-  graph the live monitor draws, pre-rendered from real store exports. No server,
-  no login: what you see below is read-only data, exactly as ADR-0012 intends.</p>
+<section id="top" class="hero">
+  <div class="eyebrow">CLOJURE / JVM · CLEAN-ROOM DATOMIC ARCHITECTURE · APACHE-2.0</div>
+  <h1 class="hero-title">Most databases forget the past.<br><span class="accent">Kala remembers every moment.</span></h1>
+  <p class="lede">
+    A time-traveling Datalog database built clean-room in Clojure on the JVM:
+    single-writer transactor, embedded peer library, remote client with wire parity,
+    immutable <code>as-of</code> reads, and a built-in provenance-tracked memory layer
+    for AI agents — ready for MCP.
+  </p>
+  <div class="hero-actions">
+    <a class="btn primary" href="#explorer">Try the Live Graph Explorer ↓</a>
+    <a class="btn" href="https://github.com/anusornc/kala">View on GitHub</a>
+    <a class="btn" href="https://clojars.org/io.github.anusornc/kala">Clojars · v0.5.0</a>
+  </div>
+  <div class="trust-row">
+    <span class="badge ok">✓ MATCH across DataScript, Datahike &amp; Datomic</span>
+    <span class="badge">SIGKILL crash-recovery CI-gated</span>
+    <span class="badge">0 reflection warnings</span>
+    <span class="badge acc">Apache-2.0</span>
+  </div>
 </section>
 
-<main>
-  <div class="controls">
-    <label>store
-      <select id="store">
-        <option value="showcase">showcase (recorded live)</option>
-        <option value="trial-3b">multi-agent trial 3b (real)</option>
-      </select>
-    </label>
-    <label>session
-      <select id="session"><option value="">all sessions</option></select>
-    </label>
-    <label class="slider">turns up to
-      <input id="upto" type="range" min="1" max="1" value="1">
-      <b id="upto-label">head</b>
-    </label>
-    <span class="badge" id="stat">…</span>
+<section id="features" class="section">
+  <div class="section-head">
+    <div class="eyebrow">WHY KALA</div>
+    <h2>One coherent architecture.<br>Zero bloat.</h2>
+  </div>
+  <div class="grid-3">
+    <article class="fcard">
+      <div class="fnum">01</div>
+      <h3>Immutable Datoms &amp; Time Travel</h3>
+      <p>Every fact is an atomic 5-tuple <code>[e a v tx added]</code>. Schema is data. Read any past belief state with <code>as-of</code>, audit retractions with <code>history</code>, or test what-if writes with <code>with</code>.</p>
+    </article>
+    <article class="fcard">
+      <div class="fnum">02</div>
+      <h3>Datalog, Rules &amp; Pull</h3>
+      <p>Dense <code>Object[]</code> execution, selectivity-aware clause ordering, Tarjan-stratified semi-naive recursive rules, reverse refs, aggregates, and nested <code>pull</code> across peer and client.</p>
+    </article>
+    <article class="fcard">
+      <div class="fnum">03</div>
+      <h3>Peer · Transactor · Client</h3>
+      <p>Run embedded in-process for zero-hop reads, or run the standalone single-writer transactor over a versioned EDN-over-TCP wire protocol with constant-time token auth and <code>:listen</code> push.</p>
+    </article>
+    <article class="fcard">
+      <div class="fnum">04</div>
+      <h3>Crash-Safe Durability</h3>
+      <p>Atomic <code>tmp → fsync → rename → fsync dir</code> log writes, POSIX + JVM store lock, explicit checkpoint-and-prune compaction (ADR-0008/0010), and portable EDN backup &amp; restore.</p>
+    </article>
+    <article class="fcard">
+      <div class="fnum">05</div>
+      <h3>AI Agent Memory &amp; MCP</h3>
+      <p>Built-in <code>kala.memory</code> 3-ident provenance spine (1 turn = 1 tx), capped belief-state context documents, and <code>kala-mcp</code> exposing 6 hardened tools over stdio, uberjar, or Docker.</p>
+    </article>
+    <article class="fcard">
+      <div class="fnum">06</div>
+      <h3>Zero-Dep SVG Monitor</h3>
+      <p>Client-only knowledge graph monitor (ADR-0012) switching between <strong>Force Soup</strong>, <strong>Turn Rail</strong>, and <strong>Bipartite Columns</strong> — with live follow/freeze and static GitHub Pages exports.</p>
+    </article>
+  </div>
+</section>
+
+<section id="explorer" class="section explorer-section">
+  <div class="section-head">
+    <div class="eyebrow">INTERACTIVE SNAPSHOT EXPLORER · ADR-0012</div>
+    <h2>Agent memory you can see.</h2>
+    <p class="section-sub">
+      The exact same <code>GraphView</code> rendered by Kala's live client-only monitor —
+      pre-baked from real store exports. Filter by session, slide <code>turns up to t</code>,
+      click any turn or entity to inspect datoms and correction trails, or switch views with <code>‹ ›</code> / arrow keys.
+    </p>
   </div>
 
-  <div id="legend"></div>
-  <main id="stage"></main>
+  <div class="explorer-shell">
+    <div class="controls">
+      <label>store
+        <select id="store">
+          <option value="showcase">showcase (recorded live)</option>
+          <option value="trial-3b">multi-agent trial 3b (real)</option>
+        </select>
+      </label>
+      <label>session
+        <select id="session"><option value="">all sessions</option></select>
+      </label>
+      <label class="slider">turns up to
+        <input id="upto" type="range" min="1" max="1" value="1">
+        <b id="upto-label">head</b>
+      </label>
+      <span class="badge" id="stat">…</span>
+    </div>
+
+    <div id="legend"></div>
+    <div id="stage"></div>
+    <div class="bar explorer-bar">
+      <button id="prev" title="previous view" aria-label="Previous view">‹</button>
+      <span id="vlabel"></span>
+      <button id="next" title="next view" aria-label="Next view">›</button>
+    </div>
+  </div>
   <aside id="detail" class="detail" hidden></aside>
-  <div class="bar">
-    <button id="prev" title="previous view">‹</button>
-    <span id="vlabel"></span>
-    <button id="next" title="next view">›</button>
-  </div>
-</main>
+  <p class="explorer-note">
+    Note: the trial 3b store's agents anchored notes on lookup-ident entities, so its graph shows sessions and citations only; the showcase store exercises every edge kind (<code>assert</code>, <code>retract</code>, <code>cite</code>, <code>ref</code>).
+  </p>
+</section>
 
-<footer>
-  Static snapshot · the live monitor is a client-mode app over a real
-  transactor (<a href="https://github.com/anusornc/kala/blob/main/docs/adr/0012-monitor-is-client-only.md">ADR-0012</a>)
-  — this page simply ships a derived view of exported stores. The trial
-  store's agents anchored notes on lookup-ident entities, so its graph shows
-  sessions and citations only; the showcase store exercises every edge kind.
-  <a href="https://github.com/anusornc/kala">anusornc/kala</a> · Apache-2.0
+<section id="quickstart" class="section">
+  <div class="section-head">
+    <div class="eyebrow">QUICKSTART</div>
+    <h2>Up and running in 60 seconds.</h2>
+  </div>
+  <div class="grid-2">
+    <div class="code-panel">
+      <div class="code-head">deps.edn — add Kala from Clojars</div>
+<pre><code><span class="cm">;; core database + kala.memory</span>
+io.github.anusornc/kala     {<span class="kw">:mvn/version</span> <span class="st">"0.5.0"</span>}
+
+<span class="cm">;; optional standalone MCP server</span>
+io.github.anusornc/kala-mcp {<span class="kw">:mvn/version</span> <span class="st">"0.5.0"</span>}</code></pre>
+    </div>
+
+    <div class="code-panel">
+      <div class="code-head">run locally from a checkout</div>
+<pre><code><span class="cm"># full asserted walkthrough (peer, rules, CAS, wire)</span>
+clojure -M:demo
+
+<span class="cm"># interactive web demo &amp; live graph monitor</span>
+clojure -M:web
+clojure -M:monitor --store /tmp/try --seed
+
+<span class="cm"># full CI matrix + SIGKILL crash-recovery test</span>
+clojure -M:test &amp;&amp; ./e2e.sh transactor</code></pre>
+    </div>
+
+    <div class="code-panel">
+      <div class="code-head">time-travel query (Clojure)</div>
+<pre><code>(<span class="fn">require</span> '[kala.api <span class="kw">:as</span> api])
+(<span class="fn">def</span> conn (<span class="fn">api/connect</span> {<span class="kw">:storage</span> <span class="kw">:file</span> <span class="kw">:path</span> <span class="st">"/data/db"</span>}))
+
+<span class="cm">;; read belief state as of transaction t0</span>
+(<span class="fn">api/q</span> '[<span class="kw">:find</span> <span class="vr">?n ?a</span>
+         <span class="kw">:where</span> [<span class="vr">?e</span> <span class="st">:person/name</span> <span class="vr">?n</span>]
+                [<span class="vr">?e</span> <span class="st">:person/age</span> <span class="vr">?a</span>]]
+       (<span class="fn">api/as-of</span> (<span class="fn">api/db</span> conn) t0))</code></pre>
+    </div>
+
+    <div class="code-panel">
+      <div class="code-head">agent memory + MCP server (mcp.edn)</div>
+<pre><code><span class="cm">;; mcp.edn — 6 tools: context, record, recall, read, history, turns</span>
+{<span class="kw">:conn</span>    {<span class="kw">:storage</span> <span class="kw">:file</span> <span class="kw">:path</span> <span class="st">"/var/data/agent-memory"</span>}
+ <span class="kw">:session</span> <span class="st">"my-agent"</span>}
+
+<span class="cm">;; CLI or standalone uberjar (no Clojure CLI needed)</span>
+clojure -M:mcp mcp.edn
+java -jar kala-mcp-*-standalone.jar mcp.edn</code></pre>
+    </div>
+  </div>
+</section>
+
+<section id="benchmarks" class="section">
+  <div class="section-head">
+    <div class="eyebrow">BENCHMARKS · N=200 · :MEMORY · MEAN</div>
+    <h2>Honest parity. Microsecond reads.</h2>
+    <p class="section-sub">Both benchmark suites assert exact query result equivalence (<code>MATCH across 3 engines</code>) before printing latency tables. Run them yourself with <code>clojure -M:bench</code> and <code>clojure -M:bench-datomic --suite=datomic</code>.</p>
+  </div>
+  <div class="bench-grid">
+    <div class="bcard">
+      <div class="bhead"><span>Point read</span><span class="bwin">7.9× vs Datomic</span></div>
+      <div class="brow"><span class="blbl kala">Kala (peer)</span><div class="btrack"><div class="bfill kala" style="width:12.6%"></div></div><span class="bval kala">41.8 µs</span></div>
+      <div class="brow"><span class="blbl">DataScript</span><div class="btrack"><div class="bfill ds" style="width:24.0%"></div></div><span class="bval">79.5 µs</span></div>
+      <div class="brow"><span class="blbl">Datomic</span><div class="btrack"><div class="bfill dm" style="width:100%"></div></div><span class="bval">331.6 µs</span></div>
+    </div>
+    <div class="bcard">
+      <div class="bhead"><span>Filtered + input</span><span class="bwin">6.9× vs Datomic</span></div>
+      <div class="brow"><span class="blbl kala">Kala (peer)</span><div class="btrack"><div class="bfill kala" style="width:14.4%"></div></div><span class="bval kala">114.0 µs</span></div>
+      <div class="brow"><span class="blbl">DataScript</span><div class="btrack"><div class="bfill ds" style="width:24.9%"></div></div><span class="bval">196.7 µs</span></div>
+      <div class="brow"><span class="blbl">Datomic</span><div class="btrack"><div class="bfill dm" style="width:100%"></div></div><span class="bval">790.2 µs</span></div>
+    </div>
+    <div class="bcard">
+      <div class="bhead"><span>Join (friend → name)</span><span class="bwin">3.7× vs Datomic</span></div>
+      <div class="brow"><span class="blbl kala">Kala (peer)</span><div class="btrack"><div class="bfill kala" style="width:26.7%"></div></div><span class="bval kala">320.8 µs</span></div>
+      <div class="brow"><span class="blbl">DataScript</span><div class="btrack"><div class="bfill ds" style="width:25.0%"></div></div><span class="bval">300.0 µs</span></div>
+      <div class="brow"><span class="blbl">Datomic</span><div class="btrack"><div class="bfill dm" style="width:100%"></div></div><span class="bval">1.2 ms</span></div>
+    </div>
+  </div>
+</section>
+
+<footer class="site-footer">
+  <div>
+    <strong>Kala · กาล</strong> — open-source under <a href="https://github.com/anusornc/kala/blob/main/LICENSE">Apache-2.0</a>
+    <span class="muted">(prior releases v0.1.0–v0.5.0 were published under EPL-1.0)</span>
+  </div>
+  <div class="footer-links">
+    <a href="https://github.com/anusornc/kala">GitHub</a>
+    <a href="https://clojars.org/io.github.anusornc/kala">Clojars</a>
+    <a href="https://github.com/anusornc/kala/blob/main/docs/agent-ops.md">Agent Ops</a>
+    <a href="https://github.com/anusornc/kala/blob/main/docs/backup-and-migration.md">Backup</a>
+    <a href="https://github.com/anusornc/kala/blob/main/docs/adr/0012-monitor-is-client-only.md">ADR-0012</a>
+  </div>
 </footer>
 
-<script src="/graph-view.js"></script>
-<script src="/explorer.js"></script>
+<script src="./graph-view.js"></script>
+<script src="./explorer.js"></script>
 </body>
 </html>
