@@ -209,17 +209,28 @@
 ;; peer side has no flag or credential to trip, so there is no peer-side
 ;; key set to compare (:compact/disabled, ADR-0010).
 (def client-triggers
-  [[:compact/disabled #(api/compact %)]])
+  [[:compact/disabled #(api/compact %)]
+   [:db/stale-ref
+    (fn [conn]
+      (let [db (api/db conn)
+            first-ref (:db-after (api/with db [[:db/add "s0" :person/name "s0"]]))]
+        (dotimes [i 100]
+          (api/with db [[:db/add (str "s" (inc i)) :person/name "s"]]))
+        (api/q '[:find ?x :where [?x :person/name _]] first-ref)))]])
 
 (def pinned-kinds
   "Kinds that never ride a transactor reply, pinned with the reason."
   {:query/no-db "the transactor's :q handler always binds $ — the kind is only reachable in-process on peer reads"
    :connect/missing-path "peer-side connect error — clients send no storage options"
    :connect/unknown-storage "peer-side connect error — same"
+   :connect/store-locked "transactor-side startup lock when another transactor holds <path>/.lock; never rides a reply"
    :client/peer-only "client-boundary error — the peer runs these ops in-process and never raises it"
    :client/error "fallback kind for a reply frame without :error; the transactor's fail frames always carry one"
    :storage/non-monotonic-t "peer mode triggers it through the public path below (a lying adapter); client mode cannot carry an adapter — the transactor config is EDN keywords"
+   :storage/io-error "needs an unreadable or deleted storage directory during scan/list; keys enumerated for the reply path"
+   :storage/prune-failed "needs filesystem fault injection blocking delete during prune-log!; keys enumerated for the reply path"
    :storage/rename-failed "needs filesystem fault injection between temp write and rename; keys enumerated for the reply path"
+   :db/pruned-t "compaction-test covers peer and client :db/pruned-t (the wire whitelist ships :t only; :base stays in-process)"
    :connect/bad-token "transactor-side startup validation (start! refuses a non-string or empty :token before binding); never rides a reply"
    :connect/bad-option "transactor-side startup validation (start! refuses a non-boolean :compact before binding); never rides a reply"
    :memory/bad-tx-data "raised at the MCP edge (kala.mcp's tx-data-arg!) and in-process by memory/record — it never crosses a transactor reply"})
@@ -542,7 +553,8 @@
                     (list-segments [_] (storage/list-segments inner))
                     (append-log [_ entry] (storage/append-log inner entry))
                     (log-scan [_ from-t to-t]
-                      (filter #(< (:t %) 100) (storage/log-scan inner from-t to-t))))
+                      (filter #(< (:t %) 100) (storage/log-scan inner from-t to-t)))
+                    (prune-log! [_ up-to-t] (storage/prune-log! inner up-to-t)))
             conn (api/connect {:storage lying})
             ex (try (api/transact conn [[:db/add "x" :db/ident :t/x]]) nil
                     (catch clojure.lang.ExceptionInfo e e))]
@@ -574,5 +586,298 @@
                     (catch clojure.lang.ExceptionInfo e e))]
         (is (some? ex) (str "compact " (pr-str bad)))
         (is (= :connect/bad-option (:kala/error (ex-data ex))))
-        (is (= [:option] (sort (disj (into #{} (keys (ex-data ex))) :kala/error))))))))
+        (is (= [:option] (sort (disj (into #{} (keys (ex-data ex))) :kala/error)))))))
+  (testing "start! refuses a second transactor on an already-locked :path"
+    (let [dir (tmp-dir)
+          t1 (tx/start! {:storage :file :path dir :port 0})
+          t2-atom (atom nil)]
+      (try
+        (let [ex (try
+                   (let [t2 (tx/start! {:storage :file :path dir :port 0})]
+                     (reset! t2-atom t2)
+                     nil)
+                   (catch clojure.lang.ExceptionInfo e e))]
+          (is (some? ex))
+          (is (= :connect/store-locked (:kala/error (ex-data ex))))
+          (is (= [:path] (sort (disj (into #{} (keys (ex-data ex))) :kala/error))))
+          (is (= dir (:path (ex-data ex)))))
+        (finally
+          (when-let [t2 @t2-atom] ((:stop! t2)))
+          ((:stop! t1)))))))
+
+(deftest evicted-or-unknown-db-ref-raises-stale-ref
+  (let [t (start-transactor!)
+        conn (client/connect {:host "127.0.0.1" :port (:port t)})]
+    (try
+      (define! conn "n" :person/name :db.type/string)
+      (let [db0 (api/db conn)
+            r0 (api/with db0 [[:db/add "ghost" :person/name "Ghost"]])
+            spec-db (:db-after r0)
+            ghost-eid (get-in r0 [:tempids "ghost"])]
+        (is (= #{"Ghost"} (q-set spec-db '[:find ?n :where [?e :person/name ?n]])))
+        ;; commit a real entity to live db so any silent fallback would see it
+        (api/transact conn [[:db/add "live" :person/name "Live"]])
+        ;; evict spec-db via 100 subsequent :with calls (window size = 100)
+        (dotimes [i 100]
+          (api/with db0 [[:db/add (str "pad-" i) :person/name (str "Pad-" i)]]))
+        (doseq [[label f]
+                [["q" #(api/q '[:find ?n :where [?e :person/name ?n]] spec-db)]
+                 ["pull" #(api/pull spec-db [:person/name] ghost-eid)]
+                 ["datoms" #(api/datoms spec-db :eavt [])]
+                 ["with" #(api/with spec-db [[:db/add "x" :person/name "X"]])]
+                 ["entid" #(api/entid spec-db :person/name)]]]
+          (testing (str "evicted db-ref fails loudly on " label)
+            (let [ex (try (f) nil (catch clojure.lang.ExceptionInfo e e))]
+              (is (some? ex))
+              (is (= :db/stale-ref (:kala/error (ex-data ex))))
+              (is (= (:spec spec-db) (:db-ref (ex-data ex)))))))
+        (testing "unknown fabricated db-ref fails with :db/stale-ref"
+          (let [fake-db (client/->RemoteDb conn :spec nil "w-nonexistent")
+                ex (try (api/q '[:find ?e :where [?e :person/name _]] fake-db) nil
+                        (catch clojure.lang.ExceptionInfo e e))]
+            (is (some? ex))
+            (is (= :db/stale-ref (:kala/error (ex-data ex))))
+            (is (= "w-nonexistent" (:db-ref (ex-data ex))))))
+        (testing "false db-ref on RemoteDb is not treated as nil"
+          (let [false-db (client/->RemoteDb conn :spec nil false)
+                ex (try (api/q '[:find ?e :where [?e :person/name _]] false-db) nil
+                        (catch clojure.lang.ExceptionInfo e e))]
+            (is (some? ex))
+            (is (= :db/stale-ref (:kala/error (ex-data ex))))
+            (is (= false (:db-ref (ex-data ex)))))))
+      (finally
+        (client/close conn)
+        ((:stop! t))))))
+
+(deftest connect-timeout-options-validation
+  (let [t (start-transactor!)]
+    (try
+      (doseq [bad [0 -1 "100" nil (inc Integer/MAX_VALUE)]]
+        (let [ex (try
+                   (let [c (client/connect {:host "127.0.0.1" :port (:port t) :connect-timeout-ms bad})]
+                     (client/close c)
+                     nil)
+                   (catch clojure.lang.ExceptionInfo e e))]
+          (is (some? ex) (str "bad :connect-timeout-ms " (pr-str bad)))
+          (is (= :connect/bad-option (:kala/error (ex-data ex))))
+          (is (= :connect-timeout-ms (:option (ex-data ex))))))
+      (doseq [bad [0 -1 "100" (inc Integer/MAX_VALUE)]]
+        (let [ex (try
+                   (let [c (client/connect {:host "127.0.0.1" :port (:port t) :read-timeout-ms bad})]
+                     (client/close c)
+                     nil)
+                   (catch clojure.lang.ExceptionInfo e e))]
+          (is (some? ex) (str "bad :read-timeout-ms " (pr-str bad)))
+          (is (= :connect/bad-option (:kala/error (ex-data ex))))
+          (is (= :read-timeout-ms (:option (ex-data ex))))))
+      (let [c-default (client/connect {:host "127.0.0.1" :port (:port t) :read-timeout-ms nil})
+            c-timed (client/connect {:host "127.0.0.1" :port (:port t) :read-timeout-ms 250})]
+        (try
+          (is (= 0 (.getSoTimeout ^java.net.Socket (:socket c-default))))
+          (is (= 250 (.getSoTimeout ^java.net.Socket (:socket c-timed))))
+          (finally
+            (client/close c-default)
+            (client/close c-timed))))
+      (finally
+        ((:stop! t))))))
+
+(deftest connect-and-read-timeouts-normalize-to-client-error
+  (testing "stalled handshake normalizes SocketTimeoutException to :client/error"
+    (let [server (java.net.ServerSocket. 0 50 (java.net.InetAddress/getByName "127.0.0.1"))
+          port (.getLocalPort server)
+          accepted (promise)
+          acceptor (Thread. (fn []
+                              (try
+                                (let [s (.accept server)]
+                                  (deliver accepted s)
+                                  (Thread/sleep 2000)
+                                  (.close s))
+                                (catch Exception _))))]
+      (.setDaemon acceptor true)
+      (.start acceptor)
+      (try
+        (let [res (deref (future
+                           (try
+                             (let [c (client/connect {:host "127.0.0.1" :port port :connect-timeout-ms 150})]
+                               (client/close c)
+                               ::connected)
+                             (catch clojure.lang.ExceptionInfo e e)))
+                         1500
+                         ::timeout)]
+          (is (instance? clojure.lang.ExceptionInfo res) (str "got " (pr-str res)))
+          (when (instance? clojure.lang.ExceptionInfo res)
+            (is (= :client/error (:kala/error (ex-data res))))
+            (is (instance? java.net.SocketTimeoutException (ex-cause res)))))
+        (finally
+          (when (realized? accepted) (try (.close ^java.net.Socket @accepted) (catch Exception _)))
+          (.close server)))))
+  (testing "read timeout during request normalizes SocketTimeoutException to :client/error"
+    (let [server (java.net.ServerSocket. 0 50 (java.net.InetAddress/getByName "127.0.0.1"))
+          port (.getLocalPort server)
+          accepted (promise)
+          acceptor (Thread. (fn []
+                              (try
+                                (let [s (.accept server)
+                                      in (java.io.BufferedInputStream. (.getInputStream s))
+                                      out (java.io.BufferedOutputStream. (.getOutputStream s))]
+                                  (deliver accepted s)
+                                  (wire/read-msg in)
+                                  (wire/write-msg out {:status :ok
+                                                       :protocol-version wire/protocol-version
+                                                       :t 1})
+                                  (wire/read-msg in)
+                                  (Thread/sleep 2000)
+                                  (.close s))
+                                (catch Exception _))))]
+      (.setDaemon acceptor true)
+      (.start acceptor)
+      (try
+        (let [conn (client/connect {:host "127.0.0.1" :port port :connect-timeout-ms 1000 :read-timeout-ms 150})]
+          (try
+            (let [res (deref (future
+                               (try (api/db conn) ::ok
+                                    (catch clojure.lang.ExceptionInfo e e)))
+                             1500
+                             ::timeout)]
+              (is (instance? clojure.lang.ExceptionInfo res) (str "got " (pr-str res)))
+              (when (instance? clojure.lang.ExceptionInfo res)
+                (is (= :client/error (:kala/error (ex-data res))))
+                (is (instance? java.net.SocketTimeoutException (ex-cause res)))))
+            (finally
+              (client/close conn))))
+        (finally
+          (when (realized? accepted) (try (.close ^java.net.Socket @accepted) (catch Exception _)))
+          (.close server))))))
+
+(deftest closed-socket-and-stopped-transactor-normalize-to-client-error
+  (testing "directly closed client socket normalizes IOException to :client/error"
+    (let [t (start-transactor!)
+          conn (client/connect {:host "127.0.0.1" :port (:port t)})]
+      (try
+        (client/close conn)
+        (let [ex (try (api/db conn) nil
+                      (catch clojure.lang.ExceptionInfo e e))]
+          (is (some? ex))
+          (is (= :client/error (:kala/error (ex-data ex))))
+          (is (instance? java.io.IOException (ex-cause ex))))
+        (let [ex (try (api/transact conn [[:db/add "a" :db/ident :t/x]]) nil
+                      (catch clojure.lang.ExceptionInfo e e))]
+          (is (some? ex))
+          (is (= :client/error (:kala/error (ex-data ex))))
+          (is (instance? java.io.IOException (ex-cause ex))))
+        (finally
+          ((:stop! t))))))
+  (testing "stopping transactor closes accepted socket and client fails with :client/error without auto-reconnect"
+    (let [t (start-transactor!)
+          conn (client/connect {:host "127.0.0.1" :port (:port t) :read-timeout-ms 2000})]
+      (try
+        (is (int? (:t (api/db conn))))
+        ((:stop! t))
+        (let [res (deref (future
+                           (try (api/db conn) ::ok
+                                (catch clojure.lang.ExceptionInfo e e)))
+                         1500
+                         ::timeout)]
+          (is (instance? clojure.lang.ExceptionInfo res) (str "got " (pr-str res)))
+          (when (instance? clojure.lang.ExceptionInfo res)
+            (is (= :client/error (:kala/error (ex-data res))))))
+        (finally
+          (client/close conn)
+          ((:stop! t)))))))
+
+(deftest listen-keeps-so-timeout-zero-when-idle
+  (let [t (start-transactor!)
+        c1 (client/connect {:host "127.0.0.1" :port (:port t) :connect-timeout-ms 100 :read-timeout-ms 100})
+        c2 (client/connect {:host "127.0.0.1" :port (:port t)})
+        received (atom [])
+        listener (client/listen c1 (fn [msg] (swap! received conj msg)))]
+    (try
+      ;; Exceed both connect-timeout-ms and read-timeout-ms with zero traffic
+      (Thread/sleep 350)
+      (let [{tx-t :t} (api/transact c2 [[:db/add "x" :db/ident :t/idle-listen]])]
+        (loop [n 0]
+          (when (and (empty? @received) (< n 40))
+            (Thread/sleep 50)
+            (recur (inc n))))
+        (is (= [{:notification :tx-completed :t tx-t}] @received)))
+      (finally
+        ((:stop! listener))
+        (client/close c1)
+        (client/close c2)
+        ((:stop! t))))))
+
+(deftest read-timeout-closes-socket-preventing-frame-desync
+  (let [server (java.net.ServerSocket. 0 50 (java.net.InetAddress/getByName "127.0.0.1"))
+        port (.getLocalPort server)
+        accepted (promise)
+        sent-first-reply (promise)
+        acceptor (Thread.
+                  (fn []
+                    (try
+                      (let [s (.accept server)
+                            in (java.io.BufferedInputStream. (.getInputStream s))
+                            out (java.io.BufferedOutputStream. (.getOutputStream s))]
+                        (deliver accepted s)
+                        (wire/read-msg in)
+                        (wire/write-msg out {:status :ok
+                                             :protocol-version wire/protocol-version
+                                             :t 1})
+                        ;; Read req1 (:db), delay 250ms past client's 80ms read-timeout-ms
+                        (wire/read-msg in)
+                        (Thread/sleep 250)
+                        (try
+                          (wire/write-msg out {:status :ok :t 111})
+                          (catch Exception _))
+                        (deliver sent-first-reply true)
+                        ;; If client left socket open, answer req2 with :t 222
+                        (try
+                          (when (wire/read-msg in)
+                            (wire/write-msg out {:status :ok :t 222}))
+                          (catch Exception _))
+                        (try (.close s) (catch Exception _)))
+                      (catch Exception _))))]
+    (.setDaemon acceptor true)
+    (.start acceptor)
+    (try
+      (let [conn (client/connect {:host "127.0.0.1"
+                                  :port port
+                                  :connect-timeout-ms 1000
+                                  :read-timeout-ms 80})]
+        (try
+          (let [res1 (try (api/db conn)
+                          (catch clojure.lang.ExceptionInfo e e))]
+            (is (instance? clojure.lang.ExceptionInfo res1) (str "req1 got " (pr-str res1)))
+            (when (instance? clojure.lang.ExceptionInfo res1)
+              (is (= :client/error (:kala/error (ex-data res1))))
+              (is (instance? java.net.SocketTimeoutException (ex-cause res1)))))
+          (is (true? (deref sent-first-reply 2000 false)))
+          (let [res2 (try (api/db conn)
+                          (catch clojure.lang.ExceptionInfo e e))]
+            (is (instance? clojure.lang.ExceptionInfo res2)
+                (str "req2 must fail with :client/error, not return delayed reply: " (pr-str res2)))
+            (when (instance? clojure.lang.ExceptionInfo res2)
+              (is (= :client/error (:kala/error (ex-data res2))))))
+          (finally
+            (client/close conn))))
+      (finally
+        (when (realized? accepted)
+          (try (.close ^java.net.Socket @accepted) (catch Exception _)))
+        (.close server)))))
+
+(deftest chained-client-with-preserves-db-before
+  (let [t (start-transactor!)
+        conn (client/connect {:host "127.0.0.1" :port (:port t)})]
+    (try
+      (load-parity-fixture! conn)
+      (let [r1 (api/with (api/db conn) [[:db/add "a" :person/name "SpecA"]])
+            r2 (api/with (:db-after r1) [[:db/add "b" :person/name "SpecB"]])]
+        (is (= (:db-after r1) (:db-before r2)))
+        (is (= #{["SpecA"]}
+               (set (api/q '[:find ?n :where [_ :person/name ?n] [(= ?n "SpecA")]]
+                           (:db-before r2)))))
+        (is (= #{}
+               (set (api/q '[:find ?n :where [_ :person/name ?n] [(= ?n "SpecB")]]
+                           (:db-before r2))))))
+      (finally
+        ((:stop! t))))))
 

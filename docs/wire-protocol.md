@@ -70,7 +70,9 @@ subscribers get no notification.
 `:with` applies `:tx-data` against the named db value and returns the
 result plus a `:db-ref` handle. Reads (q, pull, datoms) accept `:db-ref`
 to address the speculative value. The transactor keeps a bounded window of
-recent speculative values; nothing is committed.
+recent speculative values; nothing is committed. Addressing an unknown or
+evicted `:db-ref` fails loudly with a `:db/stale-ref` error carrying
+`:db-ref`.
 
 ## Replies
 
