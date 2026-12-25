@@ -4,7 +4,7 @@
   module instead of hand-rolled copies. Unit only: no db values, no
   storage, no matrix. The eviction pin leans on explicit gc — HotSpot
   honors it, but that is the one environment-sensitive assertion here."
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.test :refer [deftest is]]
             [kala.weak-cache :as wc]))
 
 (deftest fetch-builds-once-and-shares-per-key
@@ -37,15 +37,16 @@
         build (fn [] (swap! calls inc) {:payload :db :back-ref :stripped})
         fetch (fn [] (assoc (wc/fetch cache storage [:replay 1 false] build)
                             :back-ref storage))]
-    (let [_ (fetch) _ (fetch)]
-      (is (= 1 @calls))
-      (is (= {:payload :db :back-ref storage} (fetch))))))
+    (fetch)
+    (fetch)
+    (is (= 1 @calls))
+    (is (= {:payload :db :back-ref storage} (fetch)))))
 
 (deftest a-falsy-build-result-raises-instead-of-rebuilding-forever
   ;; the contract the docstring used to state without enforcing: a stored
   ;; nil or false would rebuild on every fetch, silently
   (let [cache (wc/make)]
-    (is (thrown? clojure.lang.ExceptionInfo (wc/fetch cache :k :e #(do :nothing nil))))
+    (is (thrown? clojure.lang.ExceptionInfo (wc/fetch cache :k :e (fn [] nil))))
     (is (thrown? clojure.lang.ExceptionInfo (wc/fetch cache :k :e (fn [] false))))
     (is (= :ok (wc/fetch cache :k :e (fn [] :ok))) "a truthy value still caches")))
 

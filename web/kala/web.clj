@@ -149,7 +149,7 @@
                          (vreset! prev ids)
                          (str "t = " t " · "
                               (cond
-                                (empty? added) (str "no new idents")
+                                (empty? added) "no new idents"
                                 (<= (count added) 3) (str "+ " (str/join " " (map pr-str added)))
                                 :else (str "+ " (count added) " idents"))
                               " · " datoms " datoms")))

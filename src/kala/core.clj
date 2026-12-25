@@ -9,7 +9,6 @@
   keyed :kala.core/*, which every kala module shares."
   (:require [clojure.string :as str]
             [kala.eid :as eid]
-            [kala.storage :as storage]
             [kala.weak-cache :as weak-cache]))
 
 ;; ---- errors -----------------------------------------------------------------
@@ -206,11 +205,11 @@
                                      (let [id (attr-eid (:db/ident spec))]
                                        [(:db/ident spec) (attr-map spec id)]))
                                    meta-attrs))
-        schema-by-id (into {} (map (fn [[ident m]] [(:id m) m]) schema-by-ident))
+        schema-by-id (into {} (map (fn [[_ident m]] [(:id m) m]) schema-by-ident))
         ref-datom?* (fn [^Datom d]
                       (= :db.type/ref (:value-type (get schema-by-id (.a d)))))
         index-sets (into {}
-                         (map (fn [[index {:keys [set cmp ref-only]}]]
+                         (map (fn [[_index {:keys [set cmp ref-only]}]]
                                 [set (into (sorted-set-by cmp)
                                            (if ref-only (filter ref-datom?* datoms) datoms))]))
                          index-specs)]

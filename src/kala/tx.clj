@@ -276,7 +276,7 @@
   and the ref must resolve to an existing entity; anything else is an
   error, never a silent allocation. A resolved lookup ref works anywhere
   an entity id does, retraction included."
-  [db [a v :as ref] op]
+  [db [a v :as ref] _op]
   (cond
     (or (not= 2 (count ref)) (not (keyword? a)) (nil? v))
     (core/err :transact/bad-lookup-ref "A lookup ref is [unique-attr value]" {:ref ref})
@@ -307,7 +307,7 @@
 (defn- retracted-ident-holders [db tx-data]
   (into #{}
         (comp (filter vector?)
-              (keep (fn [[head e a :as op]]
+              (keep (fn [[head e a]]
                       (cond
                         (and (= head :db/retract) (= a :db/ident))
                         (try (resolve-static-e db e) (catch Exception _ nil))
@@ -324,7 +324,7 @@
     (if (or (= :db/retract kind) registering?)
       (cond
         (= :db/retract kind)
-        (do (core/err :transact/bad-entity "Cannot retract using a tempid" {:op op}))
+        (core/err :transact/bad-entity "Cannot retract using a tempid" {:op op})
         ;; A registration tempid resolves to the entity already holding
         ;; the ident (ADR-0009): re-running a schema transaction is a
         ;; no-op and an ident keeps exactly one holder — minting instead
@@ -499,7 +499,7 @@
                                  {:fn ident :message (.getMessage ex)})))]
         [db (fn-output->ops db out op source)]))))
 
-(defn- apply-op [db {:keys [tx temps ensure-temp upsert-claimants] :as txn} [kind e a v :as op]]
+(defn- apply-op [db {:keys [tx ensure-temp] :as txn} [kind e a v :as op]]
   (if (contains? retract-entity-ops kind)
     (let [[db' ds] (retract-entity db tx (resolve-static-e db e))]
       [db' ds])

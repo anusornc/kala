@@ -149,8 +149,7 @@
     (is (nil? (api/pull (api/db conn) '[*] :nope/unknown)))))
 
 (deftest entity-reverse-nav-unresolvable-keyword-eid-errors
-  (let [conn (load-fixture!)
-        {:keys [bob]} (fixture-ids (api/db conn))]
+  (let [conn (load-fixture!)]
     ;; pinned: on VAET the sought entity rides the ref-typed :v slot, so the
     ;; keyword must resolve (the :e-slot rule resolve-components applies);
     ;; pull returns nil before ever reaching this rule

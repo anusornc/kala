@@ -4,6 +4,7 @@
   between backends, and verify compares two logs byte-honestly — byte
   arrays by content, never by instance."
   (:require [clojure.java.io :as io]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [kala.api :as api]
             [kala.backup :as backup]
@@ -220,11 +221,11 @@
             lines (with-open [r (io/reader out)] (vec (line-seq r)))
             tampered (map (fn [line]
                             (if (re-find #"anchor" line)
-                              (clojure.string/replace line "anchor" "tampered")
+                              (str/replace line "anchor" "tampered")
                               line))
                           lines)
             out2 (tmp-file)]
-        (spit out2 (clojure.string/join "\n" tampered))
+        (spit out2 (str/join "\n" tampered))
         (backup/import-log e out2)
         (let [report (backup/verify-storage s e)]
           (is (not (:match? report)))

@@ -34,9 +34,8 @@
                                    [:db/add "alice" :person/age 30]])
             alice (get (:tempids r1) "alice")
             tx2 (:t r1)
-            r2 (api/transact conn [[:db/add "bob" :person/name "Bob"]
-                                   [:db/add "bob" :person/age 25]])
-            tx3 (:t r2)
+            _ (api/transact conn [[:db/add "bob" :person/name "Bob"]
+                                  [:db/add "bob" :person/age 25]])
             _ (api/transact conn [[:db/retract alice :person/age 30]])
             db-now (api/db conn)]
         (testing "as-of pins q, pull, and datoms to the past"
