@@ -9,3 +9,7 @@ target/
 out/
 *.mp4
 .video_agent/
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
