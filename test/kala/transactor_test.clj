@@ -168,24 +168,24 @@
                                                    [:db/add "n" :db/valueType :db.type/string]]})
                       (:t (request [in out] {:op :transact :tx-data [[:db/add "a" :person/name "Alice"]]}))))
                   (finally
-                    ((:stop! t1))))]
-    ;; the old transactor "dies"; a new one opens the same storage
-    (let [t2 (tx/start! {:storage :file :path dir :port 0})]
-      (try
-        (with-socket t2
-          (fn [in out]
-            (let [hello (connect! [in out])]
-              (testing "the restarted transactor resumes at the old t"
-                (is (= :ok (:status hello)))
-                (is (= t1-last (:t hello))))
-              (let [r (request [in out] {:op :transact :tx-data [[:db/add "b" :person/name "Bob"]]})]
-                (testing "t continues monotonically after restart"
-                  (is (= :ok (:status r)))
-                  (is (= (inc t1-last) (:t r))))
-                (let [rows (:rows (request [in out] {:op :q :query '[:find ?n :where [?p :person/name ?n]]}))]
-                  (is (= #{"Alice" "Bob"} (set (map first rows)))))))))
-        (finally
-          ((:stop! t2)))))))
+                    ((:stop! t1))))
+        ;; the old transactor "dies"; a new one opens the same storage
+        t2 (tx/start! {:storage :file :path dir :port 0})]
+    (try
+      (with-socket t2
+        (fn [in out]
+          (let [hello (connect! [in out])]
+            (testing "the restarted transactor resumes at the old t"
+              (is (= :ok (:status hello)))
+              (is (= t1-last (:t hello))))
+            (let [r (request [in out] {:op :transact :tx-data [[:db/add "b" :person/name "Bob"]]})]
+              (testing "t continues monotonically after restart"
+                (is (= :ok (:status r)))
+                (is (= (inc t1-last) (:t r))))
+              (let [rows (:rows (request [in out] {:op :q :query '[:find ?n :where [?p :person/name ?n]]}))]
+                (is (= #{"Alice" "Bob"} (set (map first rows)))))))))
+      (finally
+        ((:stop! t2))))))
 
 (deftest parse-config-reads-edn
   (is (= {:port 4334 :storage :file :path "/var/db"}

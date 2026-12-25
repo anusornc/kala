@@ -367,7 +367,7 @@
 
 (deftest context-document-assembles-the-belief-state
   (let [conn (fresh-conn)
-        {:keys [proj head ts]} (context-fixture! conn)
+        {:keys [head ts]} (context-fixture! conn)
         [t1 t2 t3 t4 t5] ts
         doc (memory/context (api/db conn) {})]
     (testing "the document states its own pin"
@@ -392,7 +392,7 @@
     (testing "no wall clock anywhere in the document"
       (is (not (re-find #"#inst" (pr-str doc)))))
     (testing "machinery stays out: no db/memory namespaces, no tx entities"
-      (is (every? (fn [[e a]]
+      (is (every? (fn [[_e a]]
                     (and (not= "db" (namespace a))
                          (not= "memory" (namespace a))
                          (not (str/starts-with? (namespace a) "memory."))))

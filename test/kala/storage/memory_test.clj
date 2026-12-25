@@ -1,7 +1,7 @@
 (ns kala.storage.memory-test
   "Storage seam: the memory adapter must satisfy the Storage protocol contract
   independently of the database above it."
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.test :refer [deftest is]]
             [kala.storage :as storage]
             [kala.storage.memory :as memory]))
 
