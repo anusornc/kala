@@ -1,0 +1,637 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Docs &amp; API Reference — Kala · กาล</title>
+<meta name="description" content="Complete documentation, step-by-step tutorials, AI agent memory & MCP guide, operations handbook, and API reference for Kala — a time-traveling Datalog database in Clojure.">
+<meta property="og:title" content="Docs &amp; API Reference — Kala · กาล">
+<meta property="og:description" content="Tutorials, concepts, MCP integration, operations, and full API reference for Kala (Apache-2.0).">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://anusornc.github.io/kala/docs.html">
+<meta name="theme-color" content="#14161a">
+<link rel="icon" type="image/svg+xml" href="./favicon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="./favicon-32x32.png">
+<link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
+<link rel="stylesheet" href="./graph-view.css">
+<link rel="stylesheet" href="./site.css">
+</head>
+<body>
+
+<header class="site-header">
+  <a class="brand" href="./">
+    <img class="brand-logo" src="./favicon.svg" alt="" width="28" height="28">
+    <span>Kala <span class="brand-th">· กาล</span></span>
+  </a>
+  <nav class="links">
+    <a class="active-link" href="./docs.html">Docs</a>
+    <a href="./#explorer">Explorer</a>
+    <a href="./#benchmarks">Benchmarks</a>
+    <a href="./compare.html">Compare</a>
+    <a href="https://github.com/anusornc/kala/blob/main/docs/adr/">ADRs</a>
+    <a class="nav-cta" href="https://github.com/anusornc/kala">GitHub</a>
+  </nav>
+</header>
+
+<div class="docs-layout">
+  <aside class="docs-sidebar" aria-label="Documentation navigation">
+    <input id="doc-search" class="doc-search" type="search" placeholder="Filter docs &amp; API…" autocomplete="off">
+    <div id="doc-nav">
+      <div class="nav-group">
+        <div class="nav-group-title">Getting Started</div>
+        <a href="#quickstart">Quickstart (v0.6.0)</a>
+        <a href="#information-model">Information Model &amp; Indexes</a>
+        <a href="#access-modes">Peer · Transactor · Client</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">Tutorials</div>
+        <a href="#tut-schema">1. Schema &amp; Transactions</a>
+        <a href="#tut-datalog">2. Datalog Queries &amp; Joins</a>
+        <a href="#tut-rules-pull">3. Recursive Rules &amp; Pull</a>
+        <a href="#tut-time-travel">4. Time Travel</a>
+        <a href="#tut-safe-writes">5. CAS, Cascade &amp; :db/fn</a>
+        <a href="#tut-transactor">6. Transactor &amp; :listen</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">AI Agent Memory</div>
+        <a href="#mem-layer">kala.memory Provenance Spine</a>
+        <a href="#mcp-server">MCP Server (kala-mcp)</a>
+        <a href="#monitor">Live Graph Monitor</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">Operations</div>
+        <a href="#ops-compaction">Compaction (ADR-0008/0010)</a>
+        <a href="#ops-backup">Backup &amp; Migration</a>
+        <a href="#ops-security">Security &amp; Constraints</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">API Reference</div>
+        <a href="#api-core">kala.api</a>
+        <a href="#api-client">kala.client</a>
+        <a href="#api-memory">kala.memory</a>
+        <a href="#api-mcp">kala.mcp Tools (6)</a>
+        <a href="#api-errors">Error Kinds (:kala/error)</a>
+        <a href="#faq">FAQ &amp; Common Pitfalls</a>
+      </div>
+    </div>
+  </aside>
+
+  <main class="docs-content">
+    <div class="eyebrow">DOCUMENTATION · V0.6.0 · APACHE-2.0</div>
+    <h1 class="docs-title">Kala Docs &amp; API Reference</h1>
+    <p class="docs-lede">
+      Everything you need to embed Kala, run a single-writer transactor, write Datalog queries,
+      time-travel across belief states, and give AI agents provenance-tracked memory over MCP.
+    </p>
+
+    <!-- GETTING STARTED -->
+    <section id="quickstart" class="doc-sec" data-keywords="install quickstart clojars deps.edn demo">
+      <h2>Quickstart</h2>
+      <p>Add Kala from <a href="https://clojars.org/io.github.anusornc/kala">Clojars</a> to your <code>deps.edn</code>. The core jar has only <code>org.clojure/clojure</code> as a dependency; <code>kala-mcp</code> ships separately.</p>
+      <div class="code-panel">
+        <div class="code-head">deps.edn</div>
+<pre><code>;; Core database + transactor + client + kala.memory
+io.github.anusornc/kala     {:mvn/version "0.6.0"}
+
+;; Optional: MCP stdio server (separate artifact)
+io.github.anusornc/kala-mcp {:mvn/version "0.6.0"}</code></pre>
+      </div>
+      <p>Or clone the repo and run the end-to-end asserted walkthrough (covers peer, schema, Datalog, rules, pull, CAS, <code>:db/fn</code>, time travel, file recovery, and remote client):</p>
+      <div class="code-panel">
+        <div class="code-head">terminal</div>
+<pre><code>clojure -M:demo                  # prints ALL PROOFS PASSED
+clojure -M:web                   # interactive web UI at 127.0.0.1:8090
+clojure -M:monitor --store /tmp/try --seed   # client-only SVG graph monitor
+clojure -M:test                  # full {peer, client} x {memory, file} matrix</code></pre>
+      </div>
+    </section>
+
+    <section id="information-model" class="doc-sec" data-keywords="datom schema index eavt aevt avet vaet partition immutable t">
+      <h2>Information Model &amp; Indexes</h2>
+      <p>Kala implements Datomic's immutable value model (see <a href="https://github.com/anusornc/kala/blob/main/CONTEXT.md">CONTEXT.md</a>):</p>
+      <ul>
+        <li><strong>Datom:</strong> One atomic 5-tuple fact <code>[entity attr value tx added]</code>. Facts are never overwritten in place; updating a cardinality-one value appends a retract (<code>added=false</code>) and a new assert (<code>added=true</code>).</li>
+        <li><strong>db value:</strong> An immutable snapshot of indexes, schema, and idents as of one transaction counter <code>t</code>. All reads take a <code>db</code> value and never mutate it.</li>
+        <li><strong>Partitions:</strong> Every entity id packs its partition (<code>bootstrap</code>, <code>user</code>, or <code>tx</code>) with its allocation index into one positive <code>long</code> (<code>kala.eid</code>).</li>
+        <li><strong>4 Covering Indexes:</strong> <code>:eavt</code> (entity lookups), <code>:aevt</code> (attribute scans), <code>:avet</code> (value lookups — powers microsecond filtered queries), and <code>:vaet</code> (reverse references).</li>
+      </ul>
+    </section>
+
+    <section id="access-modes" class="doc-sec" data-keywords="peer client transactor tcp wire parity">
+      <h2>Peer · Transactor · Client</h2>
+      <div class="grid-3">
+        <div class="fcard">
+          <div class="fnum">PEER</div>
+          <h3>Embedded in-process</h3>
+          <p><code>(api/connect {:storage :memory})</code> or <code>{:storage :file :path ...}</code>. Full API runs in-process with zero network hops.</p>
+        </div>
+        <div class="fcard">
+          <div class="fnum">TRANSACTOR</div>
+          <h3>Single-writer server</h3>
+          <p>Serializes writes across processes into an append-only durable log over TCP (<code>clojure -M:transactor tx.edn</code>).</p>
+        </div>
+        <div class="fcard">
+          <div class="fnum">CLIENT</div>
+          <h3>Remote wire parity</h3>
+          <p><code>(client/connect {:host ... :port ... :token ...})</code>. Same <code>kala.api</code> calls over TCP; <code>entity</code> &amp; <code>seek-datoms</code> raise <code>:client/peer-only</code>.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- TUTORIALS -->
+    <section id="tut-schema" class="doc-sec" data-keywords="schema transactions tempid map form list form cardinality enum">
+      <h2>1. Schema &amp; Transactions</h2>
+      <p>Schema is just data. Define attributes with <code>:db/ident</code>, <code>:db/valueType</code>, and <code>:db/cardinality</code>. You can mix list-form ops and map-form entity maps in the same transaction.</p>
+      <div class="code-panel">
+        <div class="code-head">Clojure — schema + list &amp; map transactions</div>
+<pre><code>(require '[kala.api :as api])
+
+(def conn (api/connect {:storage :memory}))
+
+;; Define schema attributes as ordinary datoms
+(api/transact conn
+  [[:db/add "n" :db/ident :person/name]
+   [:db/add "n" :db/valueType :db.type/string]
+   [:db/add "n" :db/cardinality :db.cardinality/one]
+   [:db/add "a" :db/ident :person/age]
+   [:db/add "a" :db/valueType :db.type/long]
+   [:db/add "a" :db/cardinality :db.cardinality/one]
+   [:db/add "f" :db/ident :person/friend]
+   [:db/add "f" :db/valueType :db.type/ref]
+   [:db/add "f" :db/cardinality :db.cardinality/one]
+   [:db/add "t" :db/ident :person/tag]
+   [:db/add "t" :db/valueType :db.type/string]
+   [:db/add "t" :db/cardinality :db.cardinality/many]])
+
+;; List-form ops with string tempids
+(let [{:keys [tempids]} (api/transact conn
+                          [[:db/add "alice" :person/name "Alice"]
+                           [:db/add "alice" :person/age 30]
+                           [:db/add "bob"   :person/name "Bob"]
+                           [:db/add "bob"   :person/age 25]
+                           [:db/add "alice" :person/friend "bob"]])]
+  (def alice (get tempids "alice"))
+  (def bob   (get tempids "bob")))
+
+;; Map-form with cardinality-many tags
+(api/transact conn
+  [{:db/id "dave"
+    :person/name "Dave"
+    :person/age 28
+    :person/tag ["clojure" "datalog"]}])</code></pre>
+      </div>
+      <p class="doc-note">Supported value types include <code>:db.type/string</code>, <code>:db.type/long</code>, <code>:db.type/double</code>, <code>:db.type/float</code>, <code>:db.type/boolean</code>, <code>:db.type/keyword</code>, <code>:db.type/ref</code>, <code>:db.type/instant</code>, <code>:db.type/uuid</code>, <code>:db.type/uri</code>, and <code>:db.type/bytes</code>. Entities carrying only <code>:db/ident</code> act as enums.</p>
+    </section>
+
+    <section id="tut-datalog" class="doc-sec" data-keywords="datalog query join predicate reverse ref aggregate find in where">
+      <h2>2. Datalog Queries &amp; Joins</h2>
+      <p>Share logic variables across pattern clauses to join automatically. Kala's selectivity-aware planner orders clauses to minimize scanned datoms while preserving <code>:query/unbound-var</code> checks.</p>
+      <div class="code-panel">
+        <div class="code-head">Clojure — patterns, joins, predicates, reverse refs &amp; aggregates</div>
+<pre><code>(def db (api/db conn))
+
+;; Join: Alice's friend's name
+(api/q '[:find ?fn
+         :where [?a :person/name "Alice"]
+                [?a :person/friend ?f]
+                [?f :person/name ?fn]]
+       db)
+;; =&gt; [["Bob"]]
+
+;; Predicate filter + bound :in input
+(api/q '[:find ?n :in $ ?min-age
+         :where [?p :person/age ?a]
+                [(>= ?a ?min-age)]
+                [?p :person/name ?n]]
+       db 28)
+
+;; Reverse attribute: who lists Bob as a friend?
+(api/q '[:find ?who
+         :where [?b :person/name "Bob"]
+                [?b :person/_friend ?who]]
+       db)
+
+;; Aggregates (count, count-distinct, sum, min, max, avg, median, variance, std-dev, rand, sample)
+(api/q '[:find (count ?p) (avg ?a)
+         :where [?p :person/age ?a]]
+       db)</code></pre>
+      </div>
+    </section>
+
+    <section id="tut-rules-pull" class="doc-sec" data-keywords="rules recursive tarjan scc pull entity reverse navigation">
+      <h2>3. Recursive Rules &amp; Pull</h2>
+      <p>Rules evaluate bottom-up via Tarjan-stratified SCCs and semi-naive fixed-point iteration, with an overflow guard (<code>:query/rule-overflow</code>) for non-converging bodies. <code>pull</code> shapes graph traversals into nested EDN maps in both peer and remote client modes.</p>
+      <div class="code-panel">
+        <div class="code-head">Clojure — transitive ancestor rule + nested pull</div>
+<pre><code>(def ancestor-rules
+  '[[(ancestor ?a ?d) [?d :person/parent ?a]]
+    [(ancestor ?a ?d) [?d :person/parent ?p]
+                      (ancestor ?a ?p)]])
+
+(api/q '[:find ?an :in $ % ?dn
+         :where [?d :person/name ?dn]
+                (ancestor ?a ?d)
+                [?a :person/name ?an]]
+       db ancestor-rules "Dora")
+
+;; Nested pull (peer AND remote client)
+(api/pull db '[:person/name {:person/friend [:person/name :person/age]}] alice)
+;; =&gt; {:person/name "Alice", :person/friend {:person/name "Bob", :person/age 25}}
+
+;; Lazy entity navigation (peer mode only)
+(let [e (api/entity db alice)]
+  (:person/name (:person/friend e))               ;; =&gt; "Bob"
+  (mapv :person/name (:person/_friend (:person/friend e)))) ;; =&gt; ["Alice"]</code></pre>
+      </div>
+    </section>
+
+    <section id="tut-time-travel" class="doc-sec" data-keywords="time travel as-of since history with speculative immutable">
+      <h2>4. Time Travel</h2>
+      <p>Every read door (<code>q</code>, <code>pull</code>, <code>datoms</code>, <code>entity</code>) works identically on <code>as-of</code>, <code>since</code>, <code>history</code>, and speculative <code>with</code> db values.</p>
+      <div class="code-panel">
+        <div class="code-head">Clojure — as-of, since, history &amp; speculative with</div>
+<pre><code>(def t0 (api/db-t (api/db conn)))
+(api/transact conn [[:db/add alice :person/age 31]])
+
+;; Read the past as of t0
+(api/q '[:find ?a :in $ ?e :where [?e :person/age ?a]]
+       (api/as-of (api/db conn) t0) alice)
+;; =&gt; [[30]]
+
+;; Only facts asserted strictly after t0
+(api/q '[:find ?a :in $ ?e :where [?e :person/age ?a]]
+       (api/since (api/db conn) t0) alice)
+;; =&gt; [[31]]
+
+;; Full assertion + retraction log (each datom carries :added)
+(api/datoms (api/history (api/db conn)) :eavt [alice :person/age])
+
+;; Speculative transaction — zero storage effect
+(let [spec (api/with (api/db conn) [[:db/add alice :person/age 99]])]
+  (api/q '[:find ?a :in $ ?e :where [?e :person/age ?a]] (:db-after spec) alice))
+;; =&gt; [[99]]  (live conn is still 31!)</code></pre>
+      </div>
+    </section>
+
+    <section id="tut-safe-writes" class="doc-sec" data-keywords="cas compare and swap retractEntity cascade unique upsert db/fn transaction function">
+      <h2>5. Safe Writes: CAS, Cascade &amp; Stored <code>:db/fn</code></h2>
+      <div class="code-panel">
+        <div class="code-head">Clojure — optimistic concurrency &amp; stored transaction functions</div>
+<pre><code>;; Compare-and-swap (succeeds when live value matches old)
+(api/transact conn [[:db.fn/cas alice :person/age 31 32]])
+
+;; Stale old value aborts atomically with structured ex-data
+(try
+  (api/transact conn [[:db.fn/cas alice :person/age 30 99]])
+  (catch clojure.lang.ExceptionInfo e
+    (ex-data e)))
+;; =&gt; {:kala/error :transact/cas-failed, :old 30, :new 99, :actual 32, ...}
+
+;; Cascading delete through :db/isComponent true refs
+(api/transact conn [[:db.fn/retractEntity order-id]])
+
+;; Stored transaction function (EDN source runs atomically on the writer, ADR-0004)
+(def promote-src
+  "(fn [db e]
+     (let [a (ffirst (kala.api/q '[:find ?a :in $ ?e :where [?e :person/age ?a]]
+                                 db (kala.api/entid db e)))]
+       (when (and a (&lt; a 35))
+         [[:db/add e :person/age 35]])))")
+
+(api/transact conn [[:db/add "fn" :db/ident :demo/promote]
+                    [:db/add "fn" :db/fn promote-src]])
+(api/transact conn [[:demo/promote bob]])</code></pre>
+      </div>
+    </section>
+
+    <section id="tut-transactor" class="doc-sec" data-keywords="transactor remote client token auth listen subscription tcp">
+      <h2>6. Transactor, Remote Client &amp; <code>:listen</code></h2>
+      <p>Start a standalone single-writer transactor with shared-token auth (constant-time check per ADR-0006), connect from any JVM process, and subscribe to live commit notifications.</p>
+      <div class="code-panel">
+        <div class="code-head">transactor.edn + Clojure client</div>
+<pre><code>;; transactor.edn
+{:host "127.0.0.1"
+ :port 4334
+ :storage :file
+ :path "/var/data/mydb"
+ :token "replace-with-openssl-rand-hex-32"
+ :compact false}   ;; opt-in :compact true to allow wire compaction (ADR-0010)
+
+;; Launch: clojure -M:transactor transactor.edn
+;; Or idempotently: bin/start-transactor transactor.edn
+
+(require '[kala.api :as api] '[kala.client :as client])
+
+(def rc (client/connect {:host "127.0.0.1" :port 4334
+                         :token "replace-with-openssl-rand-hex-32"}))
+
+(def sub (client/listen rc (fn [msg]
+                             (println "committed t =" (:t msg)))))
+
+(api/transact rc [[:db/add "zoe" :person/name "Zoe"]])
+((:stop! sub))
+(client/close rc)</code></pre>
+      </div>
+      <p class="doc-note">Tip: In client mode, <code>$</code> is implicit-first in <code>api/q</code> — pass the db marker after the query and any additional <code>:in</code> args in order. Kala's transactor keeps a 128-entry <code>recent-dbs</code> window so concurrent reads pinned slightly behind head stay O(1).</p>
+    </section>
+
+    <!-- AI AGENT MEMORY -->
+    <section id="mem-layer" class="doc-sec" data-keywords="memory agent session turn record context spine provenance corrections">
+      <h2>AI Agent Memory (<code>kala.memory</code>)</h2>
+      <p><code>kala.memory</code> ships inside the core jar and models agent knowledge under a three-ident provenance <strong>spine</strong> (<code>:memory/session</code>, <code>:memory.session/id</code>, <code>:memory/source</code>). One turn equals exactly one transaction, attributed by the layer itself.</p>
+      <div class="code-panel">
+        <div class="code-head">Clojure — install spine, record turn, assemble LLM context</div>
+<pre><code>(require '[kala.api :as api] '[kala.memory :as mem])
+
+(def conn (api/connect {:storage :file :path "/var/data/agent-memory"}))
+(mem/install conn)                            ;; idempotent 3-ident spine
+
+(def s (mem/session conn {:id "run-42"}))     ;; upsert / resume by id
+(def turn (mem/record conn s
+            [[:db/add "p" :proj/deploy "make deploy"]]))
+;; =&gt; {:t 60, :turn 1, :tx 9700001, :tempids {"p" 12}, :datoms 3}
+
+;; Cite an earlier turn as provenance using :memory/source
+(mem/record conn s
+  [[:db/add "datomic.tx" :memory/source (:tx turn)]
+   [:db/add (:tx turn) :note/verified true]])
+
+;; Assemble a capped belief-state EDN document for your LLM (no wall clock)
+(mem/context (api/db conn) {:cap 20 :with-t true})
+;; =&gt; {:as-of 61, :truncated {:capped? false}, :current [...], :turns {...}, :corrections [...]}</code></pre>
+      </div>
+    </section>
+
+    <section id="mcp-server" class="doc-sec" data-keywords="mcp server stdio docker uberjar claude cursor tools server.json">
+      <h2>MCP Server (<code>kala-mcp</code>)</h2>
+      <p>Expose <code>kala.memory</code> to any MCP-compatible agent harness over stdio JSON-RPC. Runs via Clojure CLI, standalone uberjar, or Docker OCI image.</p>
+      <div class="code-panel">
+        <div class="code-head">mcp.edn &amp; launch options</div>
+<pre><code>;; mcp.edn (local file store — or {:host "127.0.0.1" :port 4334 :token "..."})
+{:conn    {:storage :file :path "/var/data/agent-memory"}
+ :session "my-agent"}
+
+# Option A: Clojure CLI
+clojure -M:mcp mcp.edn
+
+# Option B: standalone uberjar (no Clojure CLI needed)
+clojure -T:build mcp-uberjar
+java -jar target/kala-mcp-*-standalone.jar mcp.edn
+
+# Option C: Docker OCI image
+docker run -i --rm -v /var/data/agent-memory:/data -v $(pwd)/mcp.edn:/mcp.edn:ro \
+  ghcr.io/anusornc/kala-mcp:0.6.0 /mcp.edn</code></pre>
+      </div>
+    </section>
+
+    <section id="monitor" class="doc-sec" data-keywords="monitor graph view force soup turn rail bipartite follow freeze svg">
+      <h2>Live Graph Monitor</h2>
+      <p>Client-only zero-dependency SVG app (<a href="https://github.com/anusornc/kala/blob/main/docs/adr/0012-monitor-is-client-only.md">ADR-0012</a>). Switch between <strong>Force Soup</strong>, <strong>Turn Rail</strong>, and <strong>Bipartite Columns</strong>; toggle <strong>follow</strong> / <strong>freeze</strong>; click any turn or entity for datoms and correction trails.</p>
+      <div class="code-panel">
+        <div class="code-head">terminal</div>
+<pre><code>clojure -M:monitor --store /var/data/agent-memory     # owns a transactor
+clojure -M:monitor --attach 127.0.0.1:4334:SECRET     # attach (IPv4 or [IPv6]:PORT[:TOKEN])
+clojure -M:monitor --store /tmp/try --seed            # deterministic scratch store
+clojure -M:site                                       # export static snapshot to site/data/</code></pre>
+      </div>
+    </section>
+
+    <!-- OPERATIONS -->
+    <section id="ops-compaction" class="doc-sec" data-keywords="compaction checkpoint prune adr-0008 adr-0010">
+      <h2>Compaction (ADR-0008 / ADR-0010)</h2>
+      <p>Explicit and opt-in — never a background job. <code>api/compact</code> durably writes a checkpoint segment of live datoms + allocation counter first, then prunes log entries at or below the base (returning the deleted count without loading the whole log into RAM). Reading <code>as-of</code> below the base raises <code>:db/pruned-t</code> loudly.</p>
+      <div class="code-panel">
+        <div class="code-head">Clojure</div>
+<pre><code>(api/compact conn)
+;; =&gt; {:t 1200, :datoms 540, :pruned 1200}
+
+;; Over the wire: transactor must be started with :compact true
+;; Otherwise returns :compact/disabled</code></pre>
+      </div>
+    </section>
+
+    <section id="ops-backup" class="doc-sec" data-keywords="backup export import migration edn kala-mem cli">
+      <h2>Backup, Migration &amp; Ops CLI</h2>
+      <p>Export the entire storage log as portable EDN with tagged literals and restore into any backend — entity IDs and <code>t</code> replay identically, and the append-only guard prevents overwriting existing history. See <a href="https://github.com/anusornc/kala/blob/main/docs/backup-and-migration.md">backup-and-migration.md</a> and <a href="https://github.com/anusornc/kala/blob/main/docs/agent-ops.md">agent-ops.md</a>.</p>
+      <div class="code-panel">
+        <div class="code-head">terminal</div>
+<pre><code>bin/start-transactor transactor.edn   # idempotent start for agent machines
+bin/kala-mem --help                   # fast client CLI without booting MCP per call</code></pre>
+      </div>
+    </section>
+
+    <section id="ops-security" class="doc-sec" data-keywords="security tls token redos sandboxing constraints ram">
+      <h2>Security &amp; v1 Constraints</h2>
+      <ul>
+        <li><strong>RAM-bound stores:</strong> Indexes live in JVM memory; use <code>api/compact</code> to bound boot replay time.</li>
+        <li><strong>Single writer, single node:</strong> One transactor serializes writes (no clustering/HA in v1).</li>
+        <li><strong>Auth &amp; TLS:</strong> Shared <code>:token</code> (constant-time compare, 64 KB pre-handshake frame cap). Terminate TLS in front of the transactor (stunnel / nginx / WireGuard).</li>
+        <li><strong>No query sandboxing:</strong> Queries and <code>:db/fn</code> run with host JVM privileges (<a href="https://github.com/anusornc/kala/blob/main/docs/adr/0004-transaction-functions-are-stored-edn-source.md">ADR-0004</a>). MCP <code>recall</code> uses a data-only lexical allowlist (<code>includes?</code>, <code>starts-with?</code>, <code>ends-with?</code>) — no regex ReDoS surface.</li>
+      </ul>
+    </section>
+
+    <!-- API REFERENCE -->
+    <section id="api-core" class="doc-sec" data-keywords="api reference kala.api connect db transact q pull entity touch datoms seek-datoms entid as-of since history with db-t db-storage compact">
+      <h2>API Reference: <code>kala.api</code></h2>
+      <div class="table-wrap">
+        <table class="ctable api-table">
+          <thead><tr><th>Function</th><th>Mode</th><th>Description</th></tr></thead>
+          <tbody>
+            <tr><td><code>(connect {:storage :path})</code></td><td>Peer</td><td>Open <code>:memory</code>, <code>:file</code> (requires <code>:path</code>), or custom <code>Storage</code> adapter; replays log on open.</td></tr>
+            <tr><td><code>(db conn)</code></td><td>Both</td><td>Current immutable db value (peer) or pinned <code>RemoteDb</code> marker (client).</td></tr>
+            <tr><td><code>(transact conn tx-data)</code></td><td>Both</td><td>Apply list-form ops / map-form entities; returns <code>{:db-before :db-after :t :tx-data :tempids}</code>.</td></tr>
+            <tr><td><code>(q query &amp; inputs)</code></td><td>Both</td><td>Run Datalog query (data form or EDN string) over db and <code>:in</code> inputs.</td></tr>
+            <tr><td><code>(pull db pattern eid)</code></td><td>Both</td><td>Shape one entity into nested EDN per pull pattern (e.g. <code>'[*]</code>).</td></tr>
+            <tr><td><code>(entity db eid)</code></td><td>Peer only</td><td>Lazy navigable entity (<code>:attr</code>, reverse <code>:ns/_attr</code>). Raises <code>:client/peer-only</code> remotely.</td></tr>
+            <tr><td><code>(touch e)</code></td><td>Peer only</td><td>Realize an entity and its component tree into a plain map.</td></tr>
+            <tr><td><code>(datoms db index components)</code></td><td>Both</td><td>Prefix slice over <code>:eavt</code>, <code>:aevt</code>, <code>:avet</code>, or <code>:vaet</code> (idents in <code>:a</code>).</td></tr>
+            <tr><td><code>(seek-datoms db index components)</code></td><td>Peer only</td><td>All datoms from index position onward (paging scans).</td></tr>
+            <tr><td><code>(entid db ident)</code></td><td>Both</td><td>Resolve ident keyword to entity id (integers pass through).</td></tr>
+            <tr><td><code>(as-of db t)</code></td><td>Both</td><td>Pin db value to transaction counter or tx entity id <code>t</code>.</td></tr>
+            <tr><td><code>(since db t)</code></td><td>Both</td><td>View containing only datoms asserted strictly after <code>t</code>.</td></tr>
+            <tr><td><code>(history db)</code></td><td>Both</td><td>All assertions and retractions with <code>:added</code> flag.</td></tr>
+            <tr><td><code>(with db tx-data)</code></td><td>Both</td><td>Speculative transaction without storage effect; returns tx report.</td></tr>
+            <tr><td><code>(db-t db)</code></td><td>Both</td><td>Return db value's transaction counter <code>t</code> (works on <code>RemoteDb</code> too).</td></tr>
+            <tr><td><code>(db-storage db)</code></td><td>Peer</td><td>Return backing <code>Storage</code> handle.</td></tr>
+            <tr><td><code>(compact conn)</code></td><td>Both</td><td>Checkpoint live state + prune pre-base log (opt-in <code>:compact true</code> on transactor).</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="api-client" class="doc-sec" data-keywords="api reference kala.client connect listen close">
+      <h2>API Reference: <code>kala.client</code></h2>
+      <div class="table-wrap">
+        <table class="ctable api-table">
+          <thead><tr><th>Function</th><th>Description</th></tr></thead>
+          <tbody>
+            <tr><td><code>(client/connect opts)</code></td><td>Connect over TCP with <code>:host</code>, <code>:port</code>, optional <code>:token</code>, <code>:connect-timeout-ms</code>, <code>:read-timeout-ms</code>.</td></tr>
+            <tr><td><code>(client/listen conn callback)</code></td><td>Subscribe to <code>{:notification :tx-completed :t t}</code> pushes (registered before ack). Returns <code>{:stop! f}</code>.</td></tr>
+            <tr><td><code>(client/close conn)</code></td><td>Close socket quietly, unblocking any waiting reads.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="api-memory" class="doc-sec" data-keywords="api reference kala.memory install session record query pull history turns context opts">
+      <h2>API Reference: <code>kala.memory</code></h2>
+      <div class="table-wrap">
+        <table class="ctable api-table">
+          <thead><tr><th>Function</th><th>Description</th></tr></thead>
+          <tbody>
+            <tr><td><code>(mem/install conn)</code></td><td>Idempotently install the 3-ident provenance spine.</td></tr>
+            <tr><td><code>(mem/session conn {:id "..."})</code></td><td>Create or resume a session entity by <code>:memory.session/id</code> (upsert).</td></tr>
+            <tr><td><code>(mem/record conn session tx-data)</code></td><td>Write one turn = one transaction attributed to <code>session</code>; returns <code>{:t :turn :tx :tempids :datoms}</code>.</td></tr>
+            <tr><td><code>(mem/context db opts)</code></td><td>Single-pass capped belief-state EDN doc (<code>:as-of</code>, <code>:cap</code>, <code>:corrections?</code>, <code>:with-t</code>, <code>:min-t</code>).</td></tr>
+            <tr><td><code>(mem/query db q opts)</code></td><td>Capped Datalog recall with optional <code>:args</code>, <code>:as-of</code>, <code>:limit</code>.</td></tr>
+            <tr><td><code>(mem/pull db eid opts)</code></td><td>Read one entity with <code>:pattern</code>, <code>:as-of</code>, and serialized-size cap (16 KB).</td></tr>
+            <tr><td><code>(mem/history db opts)</code></td><td>Correction &amp; provenance trail for <code>:scope :entity</code> or <code>:session</code>.</td></tr>
+            <tr><td><code>(mem/turns db session opts)</code></td><td>Ordered <code>[t ordinal txInstant]</code> step index for a session.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="api-mcp" class="doc-sec" data-keywords="api reference mcp tools context record recall read history turns">
+      <h2>API Reference: <code>kala.mcp</code> (6 stdio tools)</h2>
+      <div class="table-wrap">
+        <table class="ctable api-table">
+          <thead><tr><th>Tool</th><th>Purpose</th></tr></thead>
+          <tbody>
+            <tr><td><code>context</code></td><td>Call first. Returns capped, correction-annotated belief state (<code>cap</code>, <code>with-t</code>, <code>min-t</code>, <code>as-of</code>).</td></tr>
+            <tr><td><code>record</code></td><td>Write one turn; accepts EDN vector of ops, bare op vector, or multiple top-level op vectors.</td></tr>
+            <tr><td><code>recall</code></td><td>Datalog query with joins and safe lexical matchers (<code>includes?</code>, <code>starts-with?</code>, <code>ends-with?</code>).</td></tr>
+            <tr><td><code>read</code></td><td>Pull one entity (current or <code>as-of</code>).</td></tr>
+            <tr><td><code>history</code></td><td>Entity or session correction trail; <code>entity</code> accepts integer eid <em>or</em> EDN ident string (e.g. <code>":proj/kala"</code>).</td></tr>
+            <tr><td><code>turns</code></td><td>Resolve human step numbers ("turn 12") into exact <code>t</code> coordinates.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="api-errors" class="doc-sec" data-keywords="errors kala/error ex-data wire protocol cas-failed pruned-t stale-ref store-locked">
+      <h2>Common Error Kinds (<code>:kala/error</code>)</h2>
+      <p>Both peer and client raise the exact same structured <code>ex-info</code> kinds; <code>kala.wire/error-data-keys</code> controls which keys cross the wire.</p>
+      <div class="table-wrap">
+        <table class="ctable api-table">
+          <thead><tr><th>Kind</th><th>Key data</th><th>When it happens</th></tr></thead>
+          <tbody>
+            <tr><td><code>:transact/cas-failed</code></td><td><code>:op :old :new :actual</code></td><td><code>:db.fn/cas</code> expected value does not match live db.</td></tr>
+            <tr><td><code>:transact/unknown-attribute</code></td><td><code>:attribute :hint</code></td><td>Writing an attribute not yet defined in schema.</td></tr>
+            <tr><td><code>:db/pruned-t</code></td><td><code>:t</code></td><td><code>as-of</code> requested below compaction base.</td></tr>
+            <tr><td><code>:db/stale-ref</code></td><td><code>:db-ref</code></td><td>Addressing an unknown or evicted speculative <code>:db-ref</code>.</td></tr>
+            <tr><td><code>:connect/store-locked</code></td><td><code>:path</code></td><td>Another transactor already holds <code>&lt;path&gt;/.lock</code>.</td></tr>
+            <tr><td><code>:compact/disabled</code></td><td>—</td><td>Remote <code>api/compact</code> when transactor lacks <code>:compact true</code>.</td></tr>
+            <tr><td><code>:client/peer-only</code></td><td><code>:op</code></td><td>Calling <code>entity</code> or <code>seek-datoms</code> in client mode.</td></tr>
+            <tr><td><code>:query/unbound-var</code></td><td><code>:var :clause</code></td><td>Predicate / fn-expr argument is not bound by any clause.</td></tr>
+            <tr><td><code>:query/rule-overflow</code></td><td><code>:iterations :rules</code></td><td>Recursive rule exceeded iteration fuel (1000).</td></tr>
+            <tr><td><code>:protocol/unauthorized</code></td><td>—</td><td>Missing or invalid transactor <code>:token</code>.</td></tr>
+            <tr><td><code>:storage/non-monotonic-t</code></td><td><code>:t :last-t</code></td><td>Log append attempted with non-increasing <code>t</code>.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="faq" class="doc-sec" data-keywords="faq pitfalls troubleshooting clojure datomic license">
+      <h2>FAQ &amp; Common Pitfalls</h2>
+      <div class="faq-item">
+        <h3>Why does <code>entity</code> throw <code>:client/peer-only</code>?</h3>
+        <p>Lazy entity navigation requires direct in-process index access. In client mode, use <code>api/pull</code> to fetch nested documents in a single round-trip.</p>
+      </div>
+      <div class="faq-item">
+        <h3>Does <code>api/compact</code> delete my live data?</h3>
+        <p>No. Compaction writes a checkpoint of all current live datoms (plus the allocation counter) first, then prunes log entries strictly at or below the base. Only pre-base historical versions are dropped, and reading them raises <code>:db/pruned-t</code>.</p>
+      </div>
+      <div class="faq-item">
+        <h3>Can I use Kala commercially?</h3>
+        <p>Yes — future releases starting with <code>v0.6.0</code> are licensed under <strong>Apache-2.0</strong> (prior releases <code>v0.1.0</code>–<code>v0.5.0</code> were published under EPL-1.0).</p>
+      </div>
+      <div class="faq-item">
+        <h3>Why does <code>api/q</code> fail on <code>[(+ 1 ?missing) ?y]</code> even when another clause matches 0 rows?</h3>
+        <p>Kala validates <code>:fn-expr</code> variable reachability statically before short-circuiting so ADR-0001 clause reordering never hides <code>:query/unbound-var</code> bugs.</p>
+      </div>
+    </section>
+  </main>
+</div>
+
+<footer class="site-footer">
+  <div>
+    <strong>Kala · กาล</strong> — open-source under <a href="https://github.com/anusornc/kala/blob/main/LICENSE">Apache-2.0</a>
+    <span class="muted">(prior releases v0.1.0–v0.5.0 were published under EPL-1.0)</span>
+  </div>
+  <div class="footer-links">
+    <a href="./">Home</a>
+    <a href="./compare.html">Compare</a>
+    <a href="https://github.com/anusornc/kala">GitHub</a>
+    <a href="https://clojars.org/io.github.anusornc/kala">Clojars</a>
+  </div>
+</footer>
+
+<script>
+"use strict";
+// One-click copy button on every code panel
+document.querySelectorAll(".code-panel").forEach((panel) => {
+  const head = panel.querySelector(".code-head");
+  const code = panel.querySelector("pre code");
+  if (!head || !code) return;
+  const btn = document.createElement("button");
+  btn.className = "copy-btn";
+  btn.type = "button";
+  btn.textContent = "Copy";
+  btn.addEventListener("click", async () => {
+    const text = code.textContent;
+    let ok = false;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      }
+    } catch {}
+    if (!ok) {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      try { ok = document.execCommand("copy"); } catch {}
+      document.body.removeChild(ta);
+    }
+    btn.textContent = ok ? "Copied!" : "Failed";
+    setTimeout(() => { btn.textContent = "Copy"; }, 1400);
+  });
+  head.appendChild(btn);
+});
+
+// Live sidebar search/filter (zero deps)
+const search = document.getElementById("doc-search");
+const navLinks = Array.from(document.querySelectorAll("#doc-nav a"));
+const sections = Array.from(document.querySelectorAll(".doc-sec"));
+search.addEventListener("input", () => {
+  const q = search.value.trim().toLowerCase();
+  sections.forEach((sec) => {
+    const hay = (sec.textContent + " " + (sec.dataset.keywords || "")).toLowerCase();
+    sec.hidden = Boolean(q && !hay.includes(q));
+  });
+  navLinks.forEach((a) => {
+    const target = document.querySelector(a.getAttribute("href"));
+    a.hidden = Boolean(target && target.hidden);
+  });
+  document.querySelectorAll(".nav-group").forEach((g) => {
+    const anyVisible = Array.from(g.querySelectorAll("a")).some((a) => !a.hidden);
+    g.hidden = !anyVisible;
+  });
+});
+
+// Active sidebar highlight on scroll
+const observer = new IntersectionObserver((entries) => {
+  for (const e of entries) {
+    if (e.isIntersecting) {
+      navLinks.forEach((a) => a.classList.toggle("is-active", a.getAttribute("href") === "#" + e.target.id));
+    }
+  }
+}, { rootMargin: "-80px 0px -70% 0px" });
+sections.forEach((sec) => observer.observe(sec));
+</script>
+</body>
+</html>
