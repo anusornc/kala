@@ -194,28 +194,28 @@ java -jar kala-mcp-*-standalone.jar mcp.edn</code></pre>
 
 <section id="benchmarks" class="section">
   <div class="section-head">
-    <div class="eyebrow">BENCHMARKS · N=200 · :MEMORY · MEAN</div>
+    <div class="eyebrow">BENCHMARKS · N=5,000 · LINUX XEON · :MEMORY · MEAN</div>
     <h2>Honest parity. Microsecond reads.</h2>
-    <p class="section-sub">Both benchmark suites assert exact query result equivalence (<code>MATCH across 3 engines</code>) before printing latency tables. Run them yourself with <code>clojure -M:bench</code> and <code>clojure -M:bench-datomic --suite=datomic</code>.</p>
+    <p class="section-sub">Both benchmark suites assert exact query result equivalence (<code>MATCH across 3 engines</code>) before printing latency tables. Measured on an idle 16-vCPU Xeon VM (Docker Temurin 21) — and <strong>~7,260–8,120 ops/s</strong> across 12 concurrent LAN clients. <a href="https://github.com/anusornc/kala/blob/main/docs/research/lan-bench-2026-12-25.md">Full report →</a></p>
   </div>
   <div class="bench-grid">
     <div class="bcard">
-      <div class="bhead"><span>Point read</span><span class="bwin">7.9× vs Datomic</span></div>
-      <div class="brow"><span class="blbl kala">Kala (peer)</span><div class="btrack"><div class="bfill kala" style="width:12.6%"></div></div><span class="bval kala">41.8 µs</span></div>
-      <div class="brow"><span class="blbl">DataScript</span><div class="btrack"><div class="bfill ds" style="width:24.0%"></div></div><span class="bval">79.5 µs</span></div>
-      <div class="brow"><span class="blbl">Datomic</span><div class="btrack"><div class="bfill dm" style="width:100%"></div></div><span class="bval">331.6 µs</span></div>
+      <div class="bhead"><span>Point read</span><span class="bwin">11.7× vs Datomic</span></div>
+      <div class="brow"><span class="blbl kala">Kala (peer)</span><div class="btrack"><div class="bfill kala" style="width:8.5%"></div></div><span class="bval kala">22.3 µs</span></div>
+      <div class="brow"><span class="blbl">DataScript</span><div class="btrack"><div class="bfill ds" style="width:17.0%"></div></div><span class="bval">44.3 µs</span></div>
+      <div class="brow"><span class="blbl">Datomic</span><div class="btrack"><div class="bfill dm" style="width:100%"></div></div><span class="bval">261.1 µs</span></div>
     </div>
     <div class="bcard">
-      <div class="bhead"><span>Filtered + input</span><span class="bwin">6.9× vs Datomic</span></div>
-      <div class="brow"><span class="blbl kala">Kala (peer)</span><div class="btrack"><div class="bfill kala" style="width:14.4%"></div></div><span class="bval kala">114.0 µs</span></div>
-      <div class="brow"><span class="blbl">DataScript</span><div class="btrack"><div class="bfill ds" style="width:24.9%"></div></div><span class="bval">196.7 µs</span></div>
-      <div class="brow"><span class="blbl">Datomic</span><div class="btrack"><div class="bfill dm" style="width:100%"></div></div><span class="bval">790.2 µs</span></div>
+      <div class="bhead"><span>Filtered + input</span><span class="bwin">20.3× vs Datomic</span></div>
+      <div class="brow"><span class="blbl kala">Kala (peer)</span><div class="btrack"><div class="bfill kala" style="width:4.9%"></div></div><span class="bval kala">38.5 µs</span></div>
+      <div class="brow"><span class="blbl">DataScript</span><div class="btrack"><div class="bfill ds" style="width:30.4%"></div></div><span class="bval">237.9 µs</span></div>
+      <div class="brow"><span class="blbl">Datomic</span><div class="btrack"><div class="bfill dm" style="width:100%"></div></div><span class="bval">782.2 µs</span></div>
     </div>
     <div class="bcard">
-      <div class="bhead"><span>Join (friend → name)</span><span class="bwin">3.7× vs Datomic</span></div>
-      <div class="brow"><span class="blbl kala">Kala (peer)</span><div class="btrack"><div class="bfill kala" style="width:26.7%"></div></div><span class="bval kala">320.8 µs</span></div>
-      <div class="brow"><span class="blbl">DataScript</span><div class="btrack"><div class="bfill ds" style="width:25.0%"></div></div><span class="bval">300.0 µs</span></div>
-      <div class="brow"><span class="blbl">Datomic</span><div class="btrack"><div class="bfill dm" style="width:100%"></div></div><span class="bval">1.2 ms</span></div>
+      <div class="bhead"><span>Join (friend → name)</span><span class="bwin">1.8× vs Datomic</span></div>
+      <div class="brow"><span class="blbl kala">Kala (peer)</span><div class="btrack"><div class="bfill kala" style="width:56.4%"></div></div><span class="bval kala">2.2 ms</span></div>
+      <div class="brow"><span class="blbl">DataScript</span><div class="btrack"><div class="bfill ds" style="width:56.4%"></div></div><span class="bval">2.2 ms</span></div>
+      <div class="brow"><span class="blbl">Datomic</span><div class="btrack"><div class="bfill dm" style="width:100%"></div></div><span class="bval">3.9 ms</span></div>
     </div>
   </div>
 </section>

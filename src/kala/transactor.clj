@@ -8,6 +8,8 @@
             [clojure.java.io :as io]
             [kala.api :as api]
             [kala.core :as core]
+            [kala.eid :as eid]
+            [kala.storage :as storage]
             [kala.wire :as wire])
   (:import [java.net InetAddress ServerSocket Socket SocketException SocketTimeoutException]
            [java.nio.channels FileChannel FileLock OverlappingFileLockException]
@@ -21,13 +23,54 @@
 ;; :with) addressable by id, since they have no log presence, a monotonic
 ;; sequence for speculative ids, the set of accepted client sockets, a stop
 ;; flag, the optional :connect token — nil means the wire requires no auth —
-;; and whether the wire may trigger compaction (:compact true, ADR-0010)
-(defrecord TransactorState [conn listeners speculative spec-seq sockets stopped? token compact?])
+;; and whether the wire may trigger compaction (:compact true, ADR-0010),
+;; plus a bounded window of recent immutable db values so concurrent client
+;; reads pinned just behind head stay O(1) instead of triggering cold replay
+(defrecord TransactorState [conn listeners speculative spec-seq sockets stopped? token compact? recent-dbs])
 
 (def ^:private max-speculative 100)
+(def ^:private max-recent-dbs 128)
 (def ^:private listener-queue-capacity 1024)
 (def ^:private default-handshake-timeout-ms 10000)
 (def ^:private default-max-connections 512)
+
+(defn- remember-recent! [state db]
+  (when-let [t (core/db-t db)]
+    (swap! (:recent-dbs state)
+           (fn [{:keys [order by-t]}]
+             (if (contains? by-t t)
+               {:order order :by-t (assoc by-t t db)}
+               (let [order (conj order t)
+                     by-t (assoc by-t t db)]
+                 (if (> (count order) max-recent-dbs)
+                   (let [evicted (peek order)]
+                     {:order (pop order)
+                      :by-t (dissoc by-t evicted)})
+                   {:order order :by-t by-t})))))))
+
+(defn- prune-recent! [state base-t]
+  (swap! (:recent-dbs state)
+         (fn [{:keys [order by-t]}]
+           (let [kept-order (into clojure.lang.PersistentQueue/EMPTY
+                                  (filter #(>= % base-t))
+                                  order)
+                 kept-by-t (select-keys by-t kept-order)]
+             {:order kept-order :by-t kept-by-t}))))
+
+(defn- lookup-recent [state t]
+  (when (int? t)
+    (let [norm-t (if (eid/tx-eid? t) (eid/eid->t t) t)
+          cur-db (api/db (:conn state))
+          s (core/db-storage cur-db)
+          cached-base (when s (storage/cached-checkpoint-base s))
+          base (cond
+                 (::core/base-t cur-db) (if (int? cached-base)
+                                          (max (::core/base-t cur-db) cached-base)
+                                          (::core/base-t cur-db))
+                 (int? cached-base) cached-base
+                 :else nil)]
+      (when-not (and base (< norm-t base))
+        (get-in @(:recent-dbs state) [:by-t norm-t])))))
 
 (defn- remember-speculative [state db]
   (let [id (str "w-" (.incrementAndGet ^AtomicLong (:spec-seq state)))]
@@ -56,7 +99,8 @@
       (cond
         history (api/history db)
         since-t (api/since db since-t)
-        t (api/as-of db t)
+        t (or (lookup-recent state t)
+              (api/as-of db t))
         :else db))))
 
 (defn- ok [body]
@@ -139,19 +183,21 @@
    :transact
    (fn [state msg]
      (let [report (api/transact (:conn state) (:tx-data msg))]
+       (remember-recent! state (:db-after report))
        (notify! (:listeners state) {:notification :tx-completed :t (:t report)})
        (ok {:t (:t report)
             :tx-data (public-datoms (:tx-data report))
             :tempids (:tempids report)})))
 
    :compact
-   (fn [{:keys [conn compact?]} _msg]
+   (fn [{:keys [conn compact?] :as state} _msg]
      ;; ADR-0010: pruning history over the wire is the operator's opt-in;
      ;; the table flags :is-write?, so this runs under the single-writer
      ;; lock and the report's :t is exact. Not a transaction — listeners
      ;; get no notification.
      (if compact?
        (let [{:keys [t datoms pruned]} (api/compact conn)]
+         (prune-recent! state t)
          (ok {:t t :datoms datoms :pruned pruned}))
        (fail :compact/disabled
              "Client compaction is not enabled on this transactor (start it with :compact true)"
@@ -384,6 +430,12 @@
             sockets (ConcurrentHashMap/newKeySet)
             stopped? (AtomicBoolean. false)
             stop-done (promise)
+            init-db (api/db conn)
+            init-t (core/db-t init-db)
+            recent-dbs (atom (if init-t
+                               {:order (conj clojure.lang.PersistentQueue/EMPTY init-t)
+                                :by-t {init-t init-db}}
+                               {:order clojure.lang.PersistentQueue/EMPTY :by-t {}}))
             state (->TransactorState conn
                                      (atom #{})
                                      (atom {:order clojure.lang.PersistentQueue/EMPTY :by-id {}})
@@ -391,7 +443,8 @@
                                      sockets
                                      stopped?
                                      token
-                                     (boolean compact))
+                                     (boolean compact)
+                                     recent-dbs)
             lock (java.util.concurrent.locks.ReentrantLock.)
             server (ServerSocket. port 50 (InetAddress/getByName (or host "127.0.0.1")))
             _ (reset! server-ref server)
