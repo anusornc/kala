@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "kala": {
+      "command": "clojure",
+      "args": ["-M:mcp", "/ABS/PATH/TO/examples/agent-memory-quickstart/mcp.edn"]
+    }
+  }
+}

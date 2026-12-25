@@ -1,0 +1,27 @@
+Store: /var/folders/g4/1qlsbdx12b528kt06gsbz5y00000gn/T/kala-quickstart-t3lj51io/db  (mode: clojure -M:mcp)
+
+=== 1. runbook-keeper seeds schema + stale deploy target ===
+recorded stale belief at t=5: staging-old
+{:t 5, :turn 2, :tx 8796093022213, :tempids {}, :datoms 5}
+
+=== 2. claude fixes staging-old -> staging-eu with :db.fn/cas ===
+CAS succeeded at t=7: staging-old -> staging-eu
+{:t 7, :turn 1, :tx 8796093022215, :tempids {}, :datoms 6}
+
+=== 3. agy (stale read) attempts CAS against 'staging-old' ===
+isError=True  (expected True — write refused!)
+{:kala/error :transact/cas-failed, :op [:db.fn/cas :proj/runbook :proj/deploy-target "staging-old" "staging-legacy"], :old "staging-old", :new "staging-legacy", :actual "staging-eu", :message "CAS failed — the current value does not match :old"}
+
+=== 4. context (current belief + correction annotations) ===
+{:as-of 8, :truncated {:capped? false}, :current [[:proj/runbook :proj/deploy-target "staging-eu"] [:proj/runbook :proj/deploy-command "./deploy.sh staging-eu"] [:proj/runbook :proj/test-command "bash scripts/test.sh"]], :turns {"runbook-keeper" [[4 1] [5 2]], "claude" [[7 1]]}, :corrections [{:entity :proj/runbook, :attr :proj/deploy-command, :was "./deploy.sh staging-old", :asserted 5, :until 7, :now "./deploy.sh staging-eu"} {:entity :proj/runbook, :attr :proj/deploy-target, :was "staging-old", :asserted 5, :until 7, :now "staging-eu"}]}
+
+=== 5. history (full assertion & retraction trail) ===
+{:result [{:e 4398046511111, :a :db/ident, :v :proj/runbook, :t 4, :added true} {:e 4398046511111, :a :proj/deploy-target, :v "staging-old", :t 5, :added true} {:e 4398046511111, :a :proj/deploy-command, :v "./deploy.sh staging-old", :t 5, :added true} {:e 4398046511111, :a :proj/test-command, :v "bash scripts/test.sh", :t 5, :added true} {:e 4398046511111, :a :proj/deploy-target, :v "staging-eu", :t 7, :added true} {:e 4398046511111, :a :proj/deploy-target, :v "staging-old", :t 7, :added false} {:e 4398046511111, :a :proj/deploy-command, :v "./deploy.sh staging-eu", :t 7, :added true} {:e 4398046511111, :a :proj/deploy-command, :v "./deploy.sh staging-old", :t 7, :added false}], :truncated {:capped? false}}
+
+=== 6. read as-of t=5 (time-travel to stale belief) ===
+{:db/id :proj/runbook, :db/ident :proj/runbook, :proj/deploy-target "staging-old", :proj/deploy-command "./deploy.sh staging-old", :proj/test-command "bash scripts/test.sh"}
+
+=== 7. read as-of t=7 (live belief after claude's fix) ===
+{:db/id :proj/runbook, :db/ident :proj/runbook, :proj/deploy-target "staging-eu", :proj/deploy-command "./deploy.sh staging-eu", :proj/test-command "bash scripts/test.sh"}
+
+ALL CHECKS PASSED: stale CAS refused, corrections annotated, as-of time-travel verified.

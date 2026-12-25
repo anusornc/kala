@@ -1,0 +1,2 @@
+{:conn {:storage :file :path "./kala-store"}
+ :session "dev"}

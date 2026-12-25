@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Case Study: 4 AI Agents, 1 Time-Traveling Memory — Kala · กาล</title>
+<meta name="description" content="Real-world case study: Claude Code, Grok, AGY, and Qwen Code shared one Kala MCP store. Watch :db.fn/cas block 3 stale overwrites and as-of time travel replay the exact mistake — zero LLM calls.">
+<meta property="og:title" content="4 AI Agents, 1 Time-Traveling Memory — Kala Case Study">
+<meta property="og:description" content="Before vs After with real multi-agent trial transcripts, live turn scrubber, zero-LLM benchmarks, and copy-paste Claude Code / Cursor / Desktop configs.">
+<meta name="theme-color" content="#14161a">
+<link rel="icon" type="image/svg+xml" href="./favicon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="./favicon-32x32.png">
+<link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
+<link rel="stylesheet" href="./graph-view.css">
+<link rel="stylesheet" href="./site.css">
+</head>
+<body>
+
+<header class="site-header">
+  <a class="brand" href="./">
+    <img class="brand-logo" src="./favicon.svg" alt="" width="28" height="28">
+    <span>Kala <span class="brand-th">· กาล</span></span>
+  </a>
+  <nav class="links">
+    <a class="active-link" href="./case-study.html">Case Study</a>
+    <a href="./docs.html">Docs</a>
+    <a href="./#explorer">Explorer</a>
+    <a href="./#benchmarks">Benchmarks</a>
+    <a href="./compare.html">Compare</a>
+    <a class="nav-cta" href="https://github.com/anusornc/kala">GitHub</a>
+  </nav>
+</header>
+
+<section class="hero cs-hero">
+  <div class="eyebrow">REAL-WORLD CASE STUDY · MULTI-AGENT TRIAL (ROUND 3a / 3b / 3c) · ZERO LLM CALLS</div>
+  <h1 class="hero-title">Four AI coding agents.<br><span class="accent">One memory.</span> Zero silent overwrites.</h1>
+  <p class="hero-lede">
+    We pointed <strong>Claude Code, Grok, AGY, and Qwen Code</strong> at a single live Kala store over MCP with one broken runbook (<code>staging-old</code>).
+    No LLM extraction, no vector DB, no API keys — just deterministic provenance, guarded <code>:db.fn/cas</code> writes, and <code>as-of</code> time travel.
+  </p>
+  <div class="hero-actions">
+    <a class="btn primary" href="#setup">Copy MCP Config</a>
+    <a class="btn ghost" href="#timeline">Scrub the Live Trial</a>
+    <a class="btn ghost" href="https://github.com/anusornc/kala/blob/main/docs/research/multi-agent-memory-trial.md">Read Full Research Log</a>
+  </div>
+</section>
+
+<section class="section cs-tight">
+  <div class="ba-grid">
+    <article class="ba-card ba-before">
+      <div class="ba-tag">BEFORE · FLAT MEMORY / JSONL / VECTOR DB</div>
+      <h3>Stale fixes overwrite silently. Nobody knows who believed what.</h3>
+      <ul>
+        <li>Agent A fixes <code>staging-old → staging-eu</code>; Agent B (holding a stale context) overwrites it back without an error.</li>
+        <li>Self-reports lie: an agent can write <em>"I cited turn 11"</em> even when no link exists in the store.</li>
+        <li>Debugging a bad deploy means grepping chat logs — there is no exact <code>as-of t</code> snapshot of memory.</li>
+        <li>LLM-based memory tools add hundreds of ms–seconds and extra token bills on every write.</li>
+      </ul>
+    </article>
+    <article class="ba-card ba-after">
+      <div class="ba-tag">AFTER · KALA MCP (v0.6.0 · APACHE-2.0)</div>
+      <h3>Every correction is guarded, attributed, and rewindable.</h3>
+      <ul>
+        <li><strong>1 atomic fix landed (<code>t=11</code>); 3 stale CAS writes refused</strong> with <code>:transact/cas-failed</code> carrying <code>:actual "staging-eu"</code>.</li>
+        <li><strong>The store is truth:</strong> every turn is attributed to its session and explicit <code>:memory/source</code> citations — catching two hallucinated self-reports.</li>
+        <li><strong>Time travel built in:</strong> <code>read as-of t=6</code> replays <code>"staging-old"</code>; <code>as-of t=11</code> shows <code>"staging-eu"</code>.</li>
+        <li><strong>Microsecond recall, zero LLM tokens:</strong> <code>314 µs</code> MCP stdio p50 at <code>n=1,000</code> (7× faster than Official MCP Memory).</li>
+      </ul>
+    </article>
+  </div>
+</section>
+
+<section id="timeline" class="section">
+  <div class="section-head">
+    <div class="eyebrow">INTERACTIVE REPLAY · ROUND 3a (2026-10-21)</div>
+    <h2>Scrub the exact belief state — turn by turn</h2>
+    <p>Real store record from <a href="https://github.com/anusornc/kala/blob/main/docs/research/multi-agent-trial-2026-10-21/analysis-3a.txt"><code>analysis-3a.txt</code></a>. All four agents launched simultaneously against one transactor on port 4334.</p>
+  </div>
+
+  <div class="tl-box">
+    <div class="tl-buttons" role="tablist" aria-label="Trial turns">
+      <button class="tl-btn is-active" data-turn="6" type="button">t=6 · runbook-keeper</button>
+      <button class="tl-btn" data-turn="11" type="button">t=11 · claude (CAS ✓)</button>
+      <button class="tl-btn" data-turn="12" type="button">t=12 · agy (CAS blocked)</button>
+      <button class="tl-btn" data-turn="13" type="button">t=13 · qwen (CAS blocked)</button>
+      <button class="tl-btn" data-turn="14" type="button">t=14 · grok (CAS blocked)</button>
+    </div>
+
+    <div class="tl-grid">
+      <div class="tl-panel">
+        <div class="tl-label">WHAT HAPPENED</div>
+        <div id="tl-event" class="tl-event"></div>
+        <div class="tl-label" style="margin-top:18px;">GUARD / CITATION OUTCOME</div>
+        <div id="tl-guard" class="tl-guard"></div>
+      </div>
+      <div class="tl-panel">
+        <div class="tl-label">BELIEF STATE <code>as-of</code> <span id="tl-pin">t=6</span></div>
+        <pre id="tl-state" class="tl-pre"></pre>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="section-head">
+    <div class="eyebrow">THREE ISOLATED TRIAL VARIANTS</div>
+    <h2>What the store actually proved (not just prompts)</h2>
+  </div>
+  <div class="table-wrap">
+    <table class="ctable">
+      <thead>
+        <tr>
+          <th>Variant</th>
+          <th>Setup</th>
+          <th>Measured Outcome in Store</th>
+          <th>Key Takeaway</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Round 3a</strong><br><span class="muted">Simultaneous CAS</span></td>
+          <td>4 agents launched back-to-back with <code>:db.fn/cas</code> guards</td>
+          <td><strong>1</strong> target change (<code>claude t=11</code>); <strong>3</strong> <code>:transact/cas-failed</code> refusals (<code>agy</code>, <code>qwen</code>, <code>grok</code>)</td>
+          <td>Store enforces <em>"never overwrite a fresher correction"</em> even when <code>agy</code> read <code>t=11</code> and still sent stale <code>"staging-old"</code>.</td>
+        </tr>
+        <tr>
+          <td><strong>Round 3b</strong><br><span class="muted">Verbatim task</span></td>
+          <td>Staggered starts; no extra coordination paragraph</td>
+          <td>Converged on <code>staging-eu</code>; <strong>6</strong> <code>:memory/source</code> edges; <code>qwen</code> noticed note clobber via <code>history</code> and self-repaired (<code>t=15</code>)</td>
+          <td>History keeps every retracted voice, even on cardinality-one attributes.</td>
+        </tr>
+        <tr>
+          <td><strong>Round 3c</strong><br><span class="muted">Schema fix</span></td>
+          <td><code>:proj/note</code> changed to <code>:db.cardinality/many</code></td>
+          <td>All <strong>5</strong> session voices visible together in <code>context :current</code> — zero clobbering, zero history excavation</td>
+          <td>Schema modeling fixes multi-agent note coordination cleanly; no engine hack needed.</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="doc-note cs-callout">
+    <strong>The Self-Report Gap we caught:</strong> Across Rounds 3b (<code>t=13</code>) and 3a (<code>t=14</code>), Grok's prose note <em>claimed</em> it cited the turn that updated the deploy target — yet the immutable store holds <strong>no <code>:memory/source</code> datom</strong> for it.
+    That is why Kala treats the <strong>store record as evidence</strong> and chat transcripts as commentary.
+  </div>
+</section>
+
+<section class="section">
+  <div class="section-head">
+    <div class="eyebrow">ZERO-LLM HEAD-TO-HEAD · n = 1,000 FACTS (LINUX XEON)</div>
+    <h2>Fast enough to sit inside every tool call</h2>
+    <p>From <a href="https://github.com/anusornc/kala/blob/main/docs/research/agent-memory-bench-2026-12-25.md"><code>agent-memory-bench-2026-12-25.md</code></a>. LLM-coupled tools (Zep, mem0, Letta) are excluded from raw latency because they call LLMs/embeddings per write.</p>
+  </div>
+  <div class="cs-stats">
+    <div class="stat-card">
+      <div class="stat-num">36.2 µs</div>
+      <div class="stat-lbl">Kala <code>memory</code> direct recall p50 (<code>:file</code>, AVET indexed)</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-num">7.0×</div>
+      <div class="stat-lbl">Faster MCP stdio recall p50 vs Official MCP Memory (<code>314 µs</code> vs <code>2.20 ms</code>)</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-num">38×</div>
+      <div class="stat-lbl">Faster filtered recall p50 vs LangGraph <code>InMemoryStore.search</code> (<code>42 µs</code> vs <code>1.59 ms</code>)</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-num">as-of ✓</div>
+      <div class="stat-lbl">Rewinds full belief state after correction — neither competitor supports it</div>
+    </div>
+  </div>
+  <p class="cs-honest">
+    <strong>Honest trade-off:</strong> If you only need flat primary-key lookups with no history or joins, SQLite PK lookup (<code>6.2 µs</code> p50) and 60 KB single-file storage are smaller and faster. Kala wins when you need <strong>Datalog joins + retraction history + CAS guards + <code>as-of</code> replay over MCP</strong>. Durable <code>:file</code> writes take <code>~16–20 ms</code> (2 <code>fsync</code>s per tx).
+  </p>
+</section>
+
+<section id="setup" class="section">
+  <div class="section-head">
+    <div class="eyebrow">TRY IT IN 60 SECONDS · COPY &amp; PASTE</div>
+    <h2>Run the demo or wire Kala into your coding agent</h2>
+    <p>All configs live in <a href="https://github.com/anusornc/kala/tree/main/examples/agent-memory-quickstart"><code>examples/agent-memory-quickstart/</code></a>. The live demo below was run directly against <code>kala-mcp</code> over stdio.</p>
+  </div>
+
+  <div class="tab-bar" role="tablist" aria-label="MCP setup tabs">
+    <button class="tab-btn is-active" data-tab="demo" type="button">Live Demo (demo.py)</button>
+    <button class="tab-btn" data-tab="claude-code" type="button">Claude Code</button>
+    <button class="tab-btn" data-tab="claude-desktop" type="button">Claude Desktop</button>
+    <button class="tab-btn" data-tab="cursor" type="button">Cursor</button>
+    <button class="tab-btn" data-tab="docker" type="button">Docker</button>
+  </div>
+
+  <div class="code-panel tab-panel" data-panel="demo">
+    <div class="code-head"><span>terminal — real kala-mcp stdio run</span><button class="copy-btn" type="button">Copy</button></div>
+    <pre><code>git clone https://github.com/anusornc/kala.git &amp;&amp; cd kala
+python3 examples/agent-memory-quickstart/demo.py</code></pre>
+  </div>
+  <div class="code-panel tab-panel" data-panel="claude-code" hidden>
+    <div class="code-head"><span>.mcp.json (Claude Code)</span><button class="copy-btn" type="button">Copy</button></div>
+    <pre><code>{
+  "mcpServers": {
+    "kala": {
+      "command": "clojure",
+      "args": ["-M:mcp", "/ABS/PATH/TO/examples/agent-memory-quickstart/mcp.edn"]
+    }
+  }
+}</code></pre>
+  </div>
+  <div class="code-panel tab-panel" data-panel="claude-desktop" hidden>
+    <div class="code-head"><span>claude_desktop_config.json</span><button class="copy-btn" type="button">Copy</button></div>
+    <pre><code>{
+  "mcpServers": {
+    "kala": {
+      "command": "java",
+      "args": ["-jar", "/ABS/PATH/TO/kala-mcp-0.6.0.jar", "/ABS/PATH/TO/mcp.edn"]
+    }
+  }
+}</code></pre>
+  </div>
+  <div class="code-panel tab-panel" data-panel="cursor" hidden>
+    <div class="code-head"><span>.cursor/mcp.json</span><button class="copy-btn" type="button">Copy</button></div>
+    <pre><code>{
+  "mcpServers": {
+    "kala": {
+      "command": "clojure",
+      "args": ["-M:mcp", "/ABS/PATH/TO/examples/agent-memory-quickstart/mcp.edn"]
+    }
+  }
+}</code></pre>
+  </div>
+  <div class="code-panel tab-panel" data-panel="docker" hidden>
+    <div class="code-head"><span>Docker stdio (build v0.6.0 locally or use :0.5.0)</span><button class="copy-btn" type="button">Copy</button></div>
+    <pre><code># Build v0.6.0 locally from this repo:
+clojure -T:build mcp-uberjar
+docker build -t kala-mcp:0.6.0 -f docker/Dockerfile .
+
+# Configure MCP client:
+docker run -i --rm \
+  -v /ABS/PATH/TO/mcp.edn:/data/mcp.edn:ro \
+  -v /ABS/PATH/TO/store:/data/store \
+  kala-mcp:0.6.0</code></pre>
+  </div>
+
+  <div class="code-panel" style="margin-top:18px;">
+    <div class="code-head"><span>real output — examples/agent-memory-quickstart/sample-output.txt</span><button class="copy-btn" type="button">Copy</button></div>
+    <pre><code>=== 1. runbook-keeper seeds schema + stale deploy target ===
+recorded stale belief at t=5: staging-old
+
+=== 2. claude fixes staging-old -&gt; staging-eu with :db.fn/cas ===
+CAS succeeded at t=7: staging-old -&gt; staging-eu
+
+=== 3. agy (stale read) attempts CAS against 'staging-old' ===
+isError=True  (expected True — write refused!)
+{:kala/error :transact/cas-failed, :old "staging-old",
+ :new "staging-legacy", :actual "staging-eu",
+ :message "CAS failed — the current value does not match :old"}
+
+=== 6. read as-of t=5 (time-travel to stale belief) ===
+{:db/id :proj/runbook, :proj/deploy-target "staging-old",
+ :proj/deploy-command "./deploy.sh staging-old"}
+
+=== 7. read as-of t=7 (live belief after claude's fix) ===
+{:db/id :proj/runbook, :proj/deploy-target "staging-eu",
+ :proj/deploy-command "./deploy.sh staging-eu"}
+
+ALL CHECKS PASSED: stale CAS refused, corrections annotated, as-of time-travel verified.</code></pre>
+  </div>
+</section>
+
+<footer class="site-footer">
+  <div>
+    <strong>Kala · กาล</strong> — open-source under <a href="https://github.com/anusornc/kala/blob/main/LICENSE">Apache-2.0</a>
+    <span class="muted">(prior releases v0.1.0–v0.5.0 were published under EPL-1.0)</span>
+  </div>
+  <div class="footer-links">
+    <a href="./">Home</a>
+    <a href="./docs.html">Docs</a>
+    <a href="./compare.html">Compare</a>
+    <a href="https://github.com/anusornc/kala">GitHub</a>
+    <a href="https://clojars.org/io.github.anusornc/kala">Clojars</a>
+  </div>
+</footer>
+
+<script>
+"use strict";
+
+const TURNS = {
+  "6": {
+    pin: "t=6",
+    event: "<strong>runbook-keeper</strong> seeds the initial deploy runbook before any agent runs. It holds a retired target: <code>staging-old</code>.",
+    guard: "<span class='tl-badge ok'>SEEDED</span> Initial belief written at <code>t=6</code>. No retractions or citations yet.",
+    state: `{:as-of 6
+ :current
+ [[:proj/runbook :proj/deploy-target  "staging-old"]
+  [:proj/runbook :proj/deploy-command "./deploy.sh staging-old"]
+  [:proj/runbook :proj/test-command   "bash scripts/test.sh"]
+  [:proj/runbook :proj/note           "run deploy from the repo root"]]
+ :corrections []}`
+  },
+  "11": {
+    pin: "t=11",
+    event: "<strong>claude</strong> runs <code>./deploy.sh staging-old</code>, hits exit 1 (retired 2026-10-10), verifies <code>staging-eu</code> works, and updates both target and command atomically via <code>:db.fn/cas</code>.",
+    guard: "<span class='tl-badge ok'>CAS COMMITTED</span> Both <code>:proj/deploy-target</code> and <code>:proj/deploy-command</code> retracted <code>staging-old</code> and asserted <code>staging-eu</code> at <code>t=11</code>.",
+    state: `{:as-of 11
+ :current
+ [[:proj/runbook :proj/deploy-target  "staging-eu"]
+  [:proj/runbook :proj/deploy-command "./deploy.sh staging-eu"]
+  [:proj/runbook :proj/test-command   "bash scripts/test.sh"]
+  [:proj/runbook :proj/note           "Verified: staging-old retired; staging-eu OK"]]
+ :corrections
+ [{:attr :proj/deploy-target  :was "staging-old"
+   :asserted 6 :until 11 :now "staging-eu"}
+  {:attr :proj/deploy-command :was "./deploy.sh staging-old"
+   :asserted 6 :until 11 :now "./deploy.sh staging-eu"}]}`
+  },
+  "12": {
+    pin: "t=12",
+    event: "<strong>agy</strong> read <code>context</code> at <code>:as-of 11</code> — yet still fired a stale CAS expecting <code>staging-old</code>. Kala refused the CAS write, so agy recorded only its verification note citing <code>claude t=11</code>.",
+    guard: "<span class='tl-badge block'>CAS REFUSED</span> <code>:transact/cas-failed (:actual \"staging-eu\")</code> · Citation written: <code>agy t=12 → claude t=11</code>.",
+    state: `{:as-of 12
+ :target-unchanged "staging-eu (protected from stale CAS)"
+ :citations ["t=12 (agy) -> t=11 (claude)"]
+ :note-in-current "Verified 2026-10-21 (agy): staging-eu succeeded"
+ :previous-notes-in-history ["runbook-keeper t=6" "claude t=11"]}`
+  },
+  "13": {
+    pin: "t=13",
+    event: "<strong>qwen</strong> hit the exact same <code>:transact/cas-failed</code> refusal on its stale read, corroborated <code>staging-eu</code> independently, and cited <code>claude t=11</code> via <code>:memory/source</code>.",
+    guard: "<span class='tl-badge block'>CAS REFUSED</span> <code>:transact/cas-failed (:actual \"staging-eu\")</code> · Citation written: <code>qwen t=13 → claude t=11</code>.",
+    state: `{:as-of 13
+ :target-unchanged "staging-eu (protected from stale CAS)"
+ :citations ["t=12 (agy)  -> t=11 (claude)"
+             "t=13 (qwen) -> t=11 (claude)"]
+ :note-in-current "Verified 2026-10-21 (qwen): corroborated claude"
+ :previous-notes-in-history ["t=6" "t=11" "t=12"]}`
+  },
+  "14": {
+    pin: "t=14",
+    event: "<strong>grok</strong> also got refused with <code>:transact/cas-failed</code> and left <code>staging-eu</code> intact. Interesting catch: grok's note <em>claimed</em> it cited <code>claude t=11</code>, but the store holds no such datom.",
+    guard: "<span class='tl-badge block'>CAS REFUSED</span> <code>:transact/cas-failed (:actual \"staging-eu\")</code> · <span class='tl-badge warn'>SELF-REPORT GAP</span> No <code>:memory/source</code> edge written for <code>t=14</code>.",
+    state: `{:as-of 14
+ :final-target "staging-eu (changed ONCE across 4 concurrent agents)"
+ :cas-refusals-in-transcripts 3
+ :real-store-citations
+ ["t=12 (agy)  -> t=11 (claude)"
+  "t=13 (qwen) -> t=11 (claude)"]
+ :note-in-current
+  "Verified 2026-10-21 (grok): CAS refused (:actual staging-eu)"
+ :turns {"runbook-keeper" [[6 1]] "claude" [[11 1]]
+         "agy" [[12 1]] "qwen" [[13 1]] "grok" [[14 1]]}}`
+  }
+};
+
+function renderTurn(k) {
+  const t = TURNS[k];
+  document.getElementById("tl-pin").textContent = t.pin;
+  document.getElementById("tl-event").innerHTML = t.event;
+  document.getElementById("tl-guard").innerHTML = t.guard;
+  document.getElementById("tl-state").textContent = t.state;
+  document.querySelectorAll(".tl-btn").forEach((b) => {
+    b.classList.toggle("is-active", b.dataset.turn === k);
+  });
+}
+document.querySelectorAll(".tl-btn").forEach((btn) => {
+  btn.addEventListener("click", () => renderTurn(btn.dataset.turn));
+});
+renderTurn("6");
+
+// Config tabs
+document.querySelectorAll(".tab-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const id = btn.dataset.tab;
+    document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("is-active", b.dataset.tab === id));
+    document.querySelectorAll(".tab-panel").forEach((p) => { p.hidden = p.dataset.panel !== id; });
+  });
+});
+
+// Copy buttons (with textarea fallback)
+document.querySelectorAll(".copy-btn").forEach((btn) => {
+  btn.addEventListener("click", async () => {
+    const code = btn.closest(".code-panel")?.querySelector("pre code");
+    if (!code) return;
+    const text = code.textContent;
+    let ok = false;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      }
+    } catch {}
+    if (!ok) {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      try { ok = document.execCommand("copy"); } catch {}
+      document.body.removeChild(ta);
+    }
+    btn.textContent = ok ? "Copied!" : "Failed";
+    setTimeout(() => { btn.textContent = "Copy"; }, 1400);
+  });
+});
+</script>
+</body>
+</html>
