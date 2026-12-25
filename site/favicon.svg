@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Kala logo">
+  <defs>
+    <radialGradient id="kala-bg" cx="50%" cy="38%" r="68%">
+      <stop offset="0%" stop-color="#262c38"/>
+      <stop offset="100%" stop-color="#111318"/>
+    </radialGradient>
+  </defs>
+  <!-- App icon base -->
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#kala-bg)" stroke="#313744" stroke-width="2"/>
+  <!-- Outer open time-travel dial ring (subtle, clear of the K) -->
+  <circle cx="32" cy="32" r="23.5" fill="none" stroke="#e0a458" stroke-width="2.6" stroke-linecap="round"
+          stroke-dasharray="116 32" transform="rotate(-118 32 32)" opacity="0.62"/>
+  <!-- Stylized K: timeline spine + amber assert edge + sage green cite edge -->
+  <line x1="24" y1="18" x2="24" y2="46" stroke="#e8e6e0" stroke-width="4.8" stroke-linecap="round"/>
+  <line x1="24" y1="32" x2="42" y2="19.5" stroke="#e0a458" stroke-width="4.8" stroke-linecap="round"/>
+  <line x1="24" y1="32" x2="42.5" y2="44.5" stroke="#7bc47f" stroke-width="4.8" stroke-linecap="round"/>
+  <!-- Outer datom nodes -->
+  <circle cx="24" cy="18" r="3.6" fill="#e8e6e0"/>
+  <circle cx="24" cy="46" r="3.6" fill="#e8e6e0"/>
+  <circle cx="42" cy="19.5" r="4.4" fill="#e0a458"/>
+  <circle cx="42.5" cy="44.5" r="4.4" fill="#7bc47f"/>
+  <!-- Precision center pivot node (drawn last for crisp joint) -->
+  <circle cx="24" cy="32" r="4.6" fill="#14161a" stroke="#e8e6e0" stroke-width="2.8"/>
+</svg>

@@ -51,12 +51,12 @@ code {
   letter-spacing: -0.02em;
 }
 .brand:hover { text-decoration: none; }
-.brand-dot {
-  width: 11px;
-  height: 11px;
-  border-radius: 50%;
-  background: var(--acc);
-  box-shadow: 0 0 14px var(--acc);
+.brand-logo {
+  width: 28px;
+  height: 28px;
+  display: block;
+  flex-shrink: 0;
+  border-radius: 7px;
 }
 .brand-th { color: var(--acc); font-weight: 600; }
 .site-header .links {
