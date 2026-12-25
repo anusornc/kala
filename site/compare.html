@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Compare Kala · กาล — vs Datomic, DataScript, Datahike &amp; Agent Memory</title>
+<meta name="description" content="Honest, source-cited comparison of Kala against Datalog databases (Datomic, DataScript, Datahike) and AI agent memory systems (Zep/Graphiti, mem0, Letta, LangGraph/LangMem, official MCP Memory).">
+<meta property="og:title" content="Compare Kala · กาล — Honest Engineering Comparison">
+<meta property="og:description" content="Side-by-side comparison against Datomic, DataScript, Datahike, Zep/Graphiti, mem0, Letta, LangGraph/LangMem, and MCP Memory.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://anusornc.github.io/kala/compare.html">
+<link rel="stylesheet" href="./graph-view.css">
+<link rel="stylesheet" href="./site.css">
+</head>
+<body>
+
+<header class="site-header">
+  <a class="brand" href="./">
+    <span class="brand-dot"></span>
+    <span>Kala <span class="brand-th">· กาล</span></span>
+  </a>
+  <nav class="links">
+    <a href="./#features">Features</a>
+    <a href="./#explorer">Explorer</a>
+    <a href="./#quickstart">Quickstart</a>
+    <a href="./#benchmarks">Benchmarks</a>
+    <a class="active-link" href="./compare.html">Compare</a>
+    <a href="https://github.com/anusornc/kala/blob/main/docs/adr/">ADRs</a>
+    <a class="nav-cta" href="https://github.com/anusornc/kala">GitHub</a>
+  </nav>
+</header>
+
+<section class="hero compare-hero">
+  <div class="eyebrow">HONEST ENGINEERING COMPARISON · PRIMARY-SOURCE CITED</div>
+  <h1 class="hero-title">How <span class="accent">Kala</span> compares —<br>strengths <em>and</em> trade-offs.</h1>
+  <p class="lede">
+    Kala sits at the intersection of two categories: <strong>Datalog time-travel databases</strong>
+    and <strong>AI agent memory layers</strong>. Below are both comparisons side by side,
+    including where each alternative is stronger than Kala today.
+  </p>
+  <div class="hero-actions">
+    <a class="btn primary" href="#databases">Datalog Databases ↓</a>
+    <a class="btn" href="#agent-memory">AI Agent Memory ↓</a>
+    <a class="btn" href="#when-to-pick">When to pick Kala</a>
+  </div>
+</section>
+
+<section id="databases" class="section">
+  <div class="section-head">
+    <div class="eyebrow">TABLE 01 // DATALOG &amp; DATOMIC FAMILY</div>
+    <h2>Database engine comparison.</h2>
+    <p class="section-sub">Comparing architecture, licensing, storage, and measured microbenchmarks (<code>n=200</code>, <code>:memory</code>, mean) on identical queries verified across engines.</p>
+  </div>
+
+  <div class="table-wrap">
+    <table class="ctable">
+      <thead>
+        <tr>
+          <th class="sticky-col">Dimension</th>
+          <th class="kala-col">Kala · กาล</th>
+          <th>Datomic</th>
+          <th>DataScript</th>
+          <th>Datahike</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="sticky-col">Source &amp; License</td>
+          <td class="kala-col"><span class="tag ok">Open Source</span><br>Apache-2.0 <span class="tiny">(v0.1–0.5: EPL-1.0)</span></td>
+          <td><span class="tag warn">Closed Source</span><br>Free binaries (Apache-2.0)</td>
+          <td><span class="tag ok">Open Source</span><br>EPL-1.0</td>
+          <td><span class="tag ok">Open Source</span><br>EPL-1.0 (+ commercial option)</td>
+        </tr>
+        <tr>
+          <td class="sticky-col">Access modes</td>
+          <td class="kala-col">Embedded Peer + Transactor + Wire Client</td>
+          <td>Peer &amp; Client (Pro) · Client only (Cloud)</td>
+          <td>In-process only</td>
+          <td>Embedded &amp; Client/Server</td>
+        </tr>
+        <tr>
+          <td class="sticky-col">Runtime / Platform</td>
+          <td class="kala-col">Clojure / JVM</td>
+          <td>Clojure / JVM (AWS for Cloud)</td>
+          <td>Clojure + <strong>ClojureScript (browser)</strong></td>
+          <td>Clojure + ClojureScript (beta)</td>
+        </tr>
+        <tr>
+          <td class="sticky-col">Storage &amp; Durability</td>
+          <td class="kala-col">Memory + durable local file log (<code>fsync</code> + compaction)</td>
+          <td>Memory, SQL, DynamoDB, Cassandra, S3 (HA/production scale)</td>
+          <td>In-memory (manual serialize)</td>
+          <td>Memory, file, JDBC, S3, IndexedDB</td>
+        </tr>
+        <tr>
+          <td class="sticky-col">Time travel</td>
+          <td class="kala-col"><span class="tag ok">Built-in</span><br><code>as-of</code>, <code>since</code>, <code>history</code>, <code>with</code></td>
+          <td><span class="tag ok">Built-in</span><br><code>as-of</code>, <code>since</code>, <code>history</code>, <code>with</code></td>
+          <td><span class="tag no">No</span><br>Current snapshot only</td>
+          <td><span class="tag ok">Built-in</span><br><code>as-of</code>, <code>since</code>, <code>history</code>, <code>with</code></td>
+        </tr>
+        <tr>
+          <td class="sticky-col">Datalog &amp; Rules</td>
+          <td class="kala-col">Patterns, joins, reverse refs, aggregates, Tarjan semi-naive SCC rules, Pull</td>
+          <td>Full mature Datalog, rules, Pull, query optimizer</td>
+          <td>Fast Datalog, rules, Pull</td>
+          <td>Full Datalog, rules, Pull</td>
+        </tr>
+        <tr>
+          <td class="sticky-col">Wire protocol</td>
+          <td class="kala-col">Open, versioned EDN-over-TCP (<code>:token</code> auth, <code>:listen</code> push)</td>
+          <td>Proprietary</td>
+          <td>—</td>
+          <td>HTTP/REST &amp; Transit server</td>
+        </tr>
+        <tr>
+          <td class="sticky-col">AI agent memory &amp; MCP</td>
+          <td class="kala-col"><span class="tag ok">First-class</span><br><code>kala.memory</code> + <code>kala-mcp</code> + SVG monitor</td>
+          <td>Roll your own</td>
+          <td>Roll your own</td>
+          <td>Roll your own</td>
+        </tr>
+        <tr>
+          <td class="sticky-col">Scale / HA today</td>
+          <td class="kala-col"><span class="tag warn">RAM-bound</span><br>Single writer, single node (by design v1)</td>
+          <td><span class="tag ok">Battle-tested</span><br>Multi-node HA, beyond-RAM storage</td>
+          <td>RAM-bound (by design)</td>
+          <td>RAM-oriented index + pluggable store</td>
+        </tr>
+        <tr>
+          <td class="sticky-col">Point read <span class="tiny">(n=200)</span></td>
+          <td class="kala-col"><strong>41.8 µs</strong></td>
+          <td>331.6 µs</td>
+          <td>79.5 µs</td>
+          <td>— <span class="tiny">(core suite only)</span></td>
+        </tr>
+        <tr>
+          <td class="sticky-col">Filtered + input <span class="tiny">(n=200)</span></td>
+          <td class="kala-col"><strong>114.0 µs</strong></td>
+          <td>790.2 µs</td>
+          <td>196.7 µs</td>
+          <td>— <span class="tiny">(core suite only)</span></td>
+        </tr>
+        <tr>
+          <td class="sticky-col">Join <span class="tiny">(n=200)</span></td>
+          <td class="kala-col">320.8 µs</td>
+          <td>1.2 ms</td>
+          <td><strong>300.0 µs</strong></td>
+          <td>— <span class="tiny">(core suite only)</span></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="table-note">
+    Both benchmark suites assert exact query result equivalence (<code>MATCH across 3 engines</code>) before reporting latencies. Reproduce with <code>clojure -M:bench</code> and <code>clojure -M:bench-datomic --suite=datomic</code>.
+    Numbers above are from the Datomic suite (<code>:memory</code>, mean, <code>n=200</code>); Datahike runs in a separate suite due to shared data-reader tags.
+  </p>
+</section>
+
+<section id="agent-memory" class="section">
+  <div class="section-head">
+    <div class="eyebrow">TABLE 02 // AI AGENT MEMORY LANDSCAPE</div>
+    <h2>Agent memory comparison.</h2>
+    <p class="section-sub">
+      Based on our primary-source survey (<a href="https://github.com/anusornc/kala/blob/main/docs/research/agent-memory-landscape.md">docs/research/agent-memory-landscape.md</a>, surveyed 2026-10-16). Every claim traces directly to official docs or source code.
+    </p>
+  </div>
+
+  <div class="table-wrap">
+    <table class="ctable">
+      <thead>
+        <tr>
+          <th class="sticky-col">Dimension</th>
+          <th class="kala-col">Kala (memory + mcp)</th>
+          <th>Zep / Graphiti</th>
+          <th>mem0</th>
+          <th>Letta (MemGPT)</th>
+          <th>LangGraph / LangMem</th>
+          <th>Official MCP Memory</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="sticky-col">Core model</td>
+          <td class="kala-col">Immutable datoms under a 3-ident provenance spine (<code>1 turn = 1 tx</code>)</td>
+          <td>Temporal KG (episodes, entities, fact edges) on Neo4j / FalkorDB / Neptune</td>
+          <td>Vector store + SQLite history log (OSS is additive-only extraction)</td>
+          <td>Git-backed MemFS files + XML-pinned memory blocks</td>
+          <td>Thread checkpointer + <code>(namespace, key)</code> JSON Store</td>
+          <td>Flat JSONL graph (entities, relations, observations)</td>
+        </tr>
+        <tr>
+          <td class="sticky-col">Time model</td>
+          <td class="kala-col"><span class="tag ok">Whole-graph as-of</span><br><code>as-of t</code>, <code>since</code>, <code>history</code>, rollback-free reads</td>
+          <td><span class="tag warn">Per-fact windows</span><br><code>valid_at</code>/<code>invalid_at</code> &amp; <code>created_at</code>/<code>expired_at</code>; no whole-graph <code>as-of</code></td>
+          <td>Read-only audit log per memory; no <code>as-of</code> query</td>
+          <td>Git commit history &amp; timestamped logs; no <code>as-of</code> primitive</td>
+          <td><code>created_at</code>/<code>updated_at</code> + TTL expiry only</td>
+          <td><span class="tag no">None</span><br>No timestamps in data model</td>
+        </tr>
+        <tr>
+          <td class="sticky-col">Provenance / citations</td>
+          <td class="kala-col"><span class="tag ok">First-class data</span><br><code>:memory/session</code> &amp; joinable <code>:memory/source</code> edges</td>
+          <td>Episode IDs linked per edge</td>
+          <td>Audit log records input messages</td>
+          <td>Git commit trail per file</td>
+          <td>Developer-managed</td>
+          <td><span class="tag no">None</span></td>
+        </tr>
+        <tr>
+          <td class="sticky-col">Schema enforcement</td>
+          <td class="kala-col"><span class="tag ok">Write-time</span><br>Typed attributes, cardinality, uniqueness, enums</td>
+          <td>Optional Pydantic entity/edge ontology; attrs <code>dict[str, Any]</code></td>
+          <td>Free-text memories &amp; free-form metadata</td>
+          <td>Block labels &amp; char limits; agent edits content freely</td>
+          <td>Free-form dicts (optional Pydantic via LangMem)</td>
+          <td>Minimal Zod shape; free-string types</td>
+        </tr>
+        <tr>
+          <td class="sticky-col">Query language</td>
+          <td class="kala-col"><span class="tag ok">Datalog + Pull</span><br>Joins, rules, predicates, lexical matchers (no ReDoS)</td>
+          <td>Hybrid search + graph traversal APIs (no user query lang)</td>
+          <td>Vector similarity + metadata filters</td>
+          <td>Search + file reads over MemFS</td>
+          <td><code>search(prefix, query, filter)</code></td>
+          <td>Case-insensitive substring match</td>
+        </tr>
+        <tr>
+          <td class="sticky-col">Vector / semantic search</td>
+          <td class="kala-col"><span class="tag no">Not built-in</span><br>Deterministic structured queries only</td>
+          <td><span class="tag ok">Yes</span><br>Embeddings + hybrid search</td>
+          <td><span class="tag ok">Yes</span><br>Vector-first retrieval</td>
+          <td><span class="tag warn">Optional</span><br>No semantic index by default in MemFS</td>
+          <td><span class="tag ok">Yes</span><br>When configured with <code>IndexConfig</code></td>
+          <td><span class="tag no">No</span></td>
+        </tr>
+        <tr>
+          <td class="sticky-col">Retention / compaction</td>
+          <td class="kala-col">Explicit opt-in <code>api/compact</code> + visible <code>:truncated</code> cap</td>
+          <td>Invalidated facts kept; manual community rebuild</td>
+          <td>OSS accumulates (MD5 exact-string dedup)</td>
+          <td>Hard char limits + summarization / dreaming</td>
+          <td>First-class TTL expiry on store items</td>
+          <td>Manual delete tools only</td>
+        </tr>
+        <tr>
+          <td class="sticky-col">MCP server</td>
+          <td class="kala-col"><span class="tag ok">Self-hosted</span><br>6 tools (CLI, uberjar, Docker)</td>
+          <td>Experimental Graphiti MCP (13 tools) + Zep Cloud MCP</td>
+          <td>Hosted MCP (11 tools); old OSS repo archived</td>
+          <td>Hosted MCP exposing stateful agents</td>
+          <td>Consumes MCP (no first-party memory server)</td>
+          <td>Reference server (9 CRUD tools)</td>
+        </tr>
+        <tr>
+          <td class="sticky-col">Visual debugger</td>
+          <td class="kala-col"><span class="tag ok">Built-in</span><br>Zero-dep SVG monitor (3 modes, follow/freeze)</td>
+          <td>Zep Cloud UI</td>
+          <td>Mem0 Platform UI</td>
+          <td>Letta ADE / Desktop</td>
+          <td>LangGraph Studio</td>
+          <td>—</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="table-note">
+    Primary sources:
+    <a href="https://github.com/getzep/graphiti">Graphiti</a> ·
+    <a href="https://github.com/mem0ai/mem0">mem0</a> ·
+    <a href="https://docs.letta.com/concepts/memfs">Letta MemFS</a> ·
+    <a href="https://docs.langchain.com/oss/python/langgraph/memory">LangGraph Memory</a> ·
+    <a href="https://github.com/modelcontextprotocol/servers/tree/main/src/memory">MCP Memory Reference</a>.
+    Because this space evolves quickly, check the linked upstream docs for changes after 2026-10-16.
+  </p>
+</section>
+
+<section id="when-to-pick" class="section">
+  <div class="section-head">
+    <div class="eyebrow">DECISION GUIDE</div>
+    <h2>When to pick Kala — and when not to.</h2>
+  </div>
+  <div class="grid-2">
+    <article class="fcard pick-yes">
+      <div class="fnum">✓ PICK KALA WHEN…</div>
+      <h3>Structured facts, auditability &amp; simplicity</h3>
+      <ul class="pick-list">
+        <li>You want an <strong>Apache-2.0, open-source Datomic-style database</strong> you can read, embed, fork, and ship without licensing worries.</li>
+        <li>Your AI agent needs <strong>deterministic belief states</strong> — exact <code>as-of t</code> replay, joinable provenance citations, and write-time schema invariants rather than fuzzy text chunks.</li>
+        <li>You want <strong>zero-dependency operational simplicity</strong>: a single JVM library or transactor, standalone MCP uberjar, EDN backups, and a built-in SVG monitor.</li>
+        <li>Your working dataset fits comfortably in RAM and benefits from microsecond local reads.</li>
+      </ul>
+    </article>
+
+    <article class="fcard pick-no">
+      <div class="fnum">→ PICK AN ALTERNATIVE WHEN…</div>
+      <h3>When another tool fits better today</h3>
+      <ul class="pick-list">
+        <li><strong>Datomic:</strong> You need battle-tested enterprise scale, multi-node HA, beyond-RAM cloud storage (DynamoDB/S3), or Datomic Ions on AWS.</li>
+        <li><strong>DataScript:</strong> You need a tiny, battle-tested Datalog database running natively in the <strong>browser (ClojureScript)</strong>.</li>
+        <li><strong>Zep / Graphiti or mem0:</strong> Your agent memory is mostly unstructured chat transcripts that rely on <strong>vector/embedding semantic recall</strong> and LLM-driven extraction out of the box.</li>
+        <li><strong>LangGraph / LangMem:</strong> You are already deeply invested in the Python/JS LangChain ecosystem and want TTL-based KV memory bundled with your graph runner.</li>
+      </ul>
+    </article>
+  </div>
+</section>
+
+<section class="section compare-cta">
+  <div class="cta-panel">
+    <h2>See it for yourself in 30 seconds.</h2>
+    <p>Explore a real multi-session agent memory graph in your browser, or run Kala locally with zero external databases.</p>
+    <div class="hero-actions" style="justify-content:center;">
+      <a class="btn primary" href="./#explorer">Open Interactive Graph Explorer</a>
+      <a class="btn" href="https://github.com/anusornc/kala">Star on GitHub</a>
+    </div>
+  </div>
+</section>
+
+<footer class="site-footer">
+  <div>
+    <strong>Kala · กาล</strong> — open-source under <a href="https://github.com/anusornc/kala/blob/main/LICENSE">Apache-2.0</a>
+    <span class="muted">(prior releases v0.1.0–v0.5.0 were published under EPL-1.0)</span>
+  </div>
+  <div class="footer-links">
+    <a href="./">Home</a>
+    <a href="https://github.com/anusornc/kala">GitHub</a>
+    <a href="https://clojars.org/io.github.anusornc/kala">Clojars</a>
+    <a href="https://github.com/anusornc/kala/blob/main/docs/research/agent-memory-landscape.md">Full Survey</a>
+  </div>
+</footer>
+
+</body>
+</html>
