@@ -277,6 +277,56 @@
     <a href="https://github.com/modelcontextprotocol/servers/tree/main/src/memory">MCP Memory Reference</a>.
     Because this space evolves quickly, check the linked upstream docs for changes after 2026-10-16.
   </p>
+
+  <div class="section-head" style="margin-top:46px; margin-bottom:20px;">
+    <div class="eyebrow">MEASURED SELF-HOSTED MEMORY BENCHMARKS · N=1,000 · LINUX XEON</div>
+    <h3 style="margin:0; font-size:26px;">Zero-LLM head-to-head (apples-to-apples).</h3>
+    <p class="section-sub">Benchmarked on an idle 16-vCPU Xeon VM in Docker against self-hostable stores that require no LLM API key. <strong>Zep/Graphiti, mem0, and Letta</strong> run LLM extraction + embeddings per write (hundreds of ms to seconds) and are intentionally excluded from raw latency charts. <a href="https://github.com/anusornc/kala/blob/main/docs/research/agent-memory-bench-2026-12-25.md">Full report →</a></p>
+  </div>
+
+  <div class="table-wrap">
+    <table class="ctable">
+      <thead>
+        <tr>
+          <th class="sticky-col">Workload (n=1,000, p50)</th>
+          <th class="kala-col">Kala (memory / mcp)</th>
+          <th>Official MCP Memory</th>
+          <th>LangGraph InMemoryStore</th>
+          <th>SQLite (WAL+FULL)</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="sticky-col">Exact recall (in-process)</td>
+          <td class="kala-col"><strong>36.2–42.0 µs</strong> <span class="tiny">(AVET index)</span></td>
+          <td>—</td>
+          <td>1.59 ms <span class="tiny">(38× slower filter scan)</span></td>
+          <td><strong>6.2 µs</strong> <span class="tiny">(PK only, no joins)</span></td>
+        </tr>
+        <tr>
+          <td class="sticky-col">Recall (MCP stdio)</td>
+          <td class="kala-col"><strong>313.6 µs</strong></td>
+          <td>2.20 ms <span class="tiny">(7.0× slower)</span></td>
+          <td>—</td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td class="sticky-col">Write / turn</td>
+          <td class="kala-col">1.59 ms <span class="tiny">(:mem)</span> · 15.9 ms <span class="tiny">(MCP :file)</span></td>
+          <td>3.65 ms <span class="tiny">(rewrites full JSONL)</span></td>
+          <td><strong>9.0 µs</strong> <span class="tiny">(volatile RAM)</span></td>
+          <td>5.14 ms <span class="tiny">(flat KV row)</span></td>
+        </tr>
+        <tr>
+          <td class="sticky-col">As-of old belief after fix</td>
+          <td class="kala-col"><span class="tag ok">Yes</span> <span class="tiny">old value preserved</span></td>
+          <td><span class="tag no">No</span></td>
+          <td><span class="tag no">No</span></td>
+          <td><span class="tag no">No</span></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
 </section>
 
 <section id="when-to-pick" class="section">
