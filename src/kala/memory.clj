@@ -489,34 +489,60 @@
         (= ns "memory")
         (str/starts-with? (or ns "") "memory."))))
 
-(defn- ident-map
-  "Every ident-bearing entity — the map that lets a document name entities
-  the way a person would."
-  [db]
-  (into {} (map (fn [[e i]] [e i]))
-        (api/q '[:find ?e ?i :where [?e :db/ident ?i]] db)))
+(defn- derive-schema-from-datoms
+  "Derive ident-map, ref-attrs, and many-attrs in a single pass over :eavt
+  datoms — avoiding 4–10 redundant Datalog queries per context call."
+  [all-datoms]
+  (let [ident-m (reduce (fn [m d]
+                          (if (= :db/ident (:a d))
+                            (assoc m (:e d) (:v d))
+                            m))
+                        {}
+                        all-datoms)
+        ref-eid (some (fn [[e i]] (when (= i :db.type/ref) e)) ident-m)
+        many-eid (some (fn [[e i]] (when (= i :db.cardinality/many) e)) ident-m)
+        [ref-ids many-ids]
+        (reduce (fn [[rs ms] d]
+                  (let [a (:a d) v (:v d)]
+                    (cond
+                      (and (= a :db/valueType) (or (= v ref-eid) (= v :db.type/ref)))
+                      [(conj rs (:e d)) ms]
+                      (and (= a :db/cardinality) (or (= v many-eid) (= v :db.cardinality/many)))
+                      [rs (conj ms (:e d))]
+                      :else [rs ms])))
+                [#{} #{}]
+                all-datoms)
+        ref-attrs (into #{} (keep ident-m) ref-ids)
+        many-attrs (into #{} (keep ident-m) many-ids)]
+    {:ident-map ident-m
+     :ref-attrs ref-attrs
+     :many-attrs many-attrs}))
 
-(defn- ref-attr-idents
-  "The idents whose values are references — the ones a document may name."
-  [db]
-  (if-some [ref-eid (api/entid db :db.type/ref)]
-    (into #{}
-          (map (fn [[a]] (get (ident-map db) a a)))
-          (api/q '[:find ?a :in $ ?vt :where [?a :db/valueType ?vt] [?a :db/ident _]]
-                 db ref-eid))
-    #{}))
-
-(defn- card-many-idents
-  "The idents whose values accumulate — a set-valued :now stays a set
-  even when one value remains."
-  [db]
-  (if-some [many-eid (api/entid db :db.cardinality/many)]
-    (let [im (ident-map db)]
-      (into #{}
-            (map (fn [[a]] (get im a a)))
-            (api/q '[:find ?a :in $ ?c :where [?a :db/cardinality ?c] [?a :db/ident _]]
-                   db many-eid)))
-    #{}))
+(defn- doc-turns-from-datoms
+  "Every session's [t turn] pairs derived directly from :eavt datoms —
+  the step index without the wall clock."
+  [all-datoms]
+  (let [sid-by-e (reduce (fn [m d]
+                           (if (= :memory.session/id (:a d))
+                             (assoc m (:e d) (:v d))
+                             m))
+                         {}
+                         all-datoms)
+        txs-by-sid (reduce (fn [m d]
+                             (if (= :memory/session (:a d))
+                               (if-some [sid (get sid-by-e (:v d))]
+                                 (update m sid (fnil conj []) (eid/eid->t (:e d)))
+                                 m)
+                               m))
+                           {}
+                           all-datoms)]
+    (into {}
+          (map (fn [[sid ts]]
+                 [sid (->> ts
+                           sort
+                           (map-indexed (fn [i t] [t (inc i)]))
+                           vec)]))
+          txs-by-sid)))
 
 (defn- head-t
   "The db's t, read off its datoms so the document can state its own pin
@@ -532,68 +558,63 @@
     (get ident-map v)
     v))
 
-(defn- doc-turns
-  "Every session's [t turn] pairs — the step index without the wall clock."
-  [db]
-  (->> (api/q '[:find ?sid ?tx :where [?tx :memory/session ?s]
-                                       [?s :memory.session/id ?sid]] db)
-       (group-by first)
-       (map (fn [[sid rows]]
-              [sid (->> rows
-                        (map second)
-                        (map eid/eid->t)
-                        (sort)
-                        (map-indexed (fn [i t] [t (inc i)]))
-                        vec)]))
-       (into {})))
-
-(defn- current-values
-  [current-datoms e a]
-  (->> current-datoms
-       (filter (fn [d] (and (= (:e d) e) (= (:a d) a))))
-       (map :v)
-       distinct
-       vec))
-
 (defn- correction-entries
   "The full trail of the shown entities: for every retracted value, where
   it came from and what holds now. :asserted/:until are log coordinates —
   the assertion's t and the retraction's t; :now is the attribute's
   current value (a set for cardinality-many, nil when nothing holds)."
   [db t ident-map ref-attrs many-attrs current-datoms shown-entities]
-  (->> shown-entities
-       (sort)
-       (mapcat (fn [e]
-                 (let [hist (->> (api/datoms (api/history db) :eavt [e])
-                                 (filter (fn [d] (<= (eid/eid->t (:tx d)) t)))
-                                 vec)]
-                   (->> (filter (fn [d] (false? (:added d))) hist)
-                        (sort-by (comp eid/eid->t :tx))
-                        (map (fn [r]
-                               (let [a (:a r)
-                                     v (:v r)
-                                     until (eid/eid->t (:tx r))
-                                     asserted (->> (filter (fn [d]
-                                                             (and (:added d)
-                                                                  (= (:a d) a)
-                                                                  (= (:v d) v)
-                                                                  (<= (eid/eid->t (:tx d)) until)))
-                                                           hist)
-                                                   (map (comp eid/eid->t :tx))
-                                                   (apply max))
-                                   now (let [vs (current-values current-datoms e a)]
-                                         (cond
-                                           (empty? vs) nil
-                                           (contains? many-attrs a) (set vs)
-                                           :else (first vs)))]
-                                 {:entity (render-entity ident-map e)
-                                  :attr a
-                                  :was (render-value ref-attrs ident-map a v)
-                                  :asserted asserted
-                                  :until until
-                                  :now (render-value ref-attrs ident-map a now)})))))))
-       (sort-by (juxt :entity :attr))
-       vec))
+  (if (empty? shown-entities)
+    []
+    (let [;; Hoist history db handle once instead of calling (api/history db) per entity.
+          hdb (api/history db)
+          shown-set (set shown-entities)
+          ;; Index current values of shown entities by [e a] once (O(N) vs O(R*N)).
+          cur-by-ea (reduce (fn [m d]
+                              (if (contains? shown-set (:e d))
+                                (update m [(:e d) (:a d)] (fnil conj []) (:v d))
+                                m))
+                            {}
+                            current-datoms)]
+      (->> shown-entities
+           (sort)
+           (mapcat (fn [e]
+                     (let [hist (->> (api/datoms hdb :eavt [e])
+                                     (filter (fn [d] (<= (eid/eid->t (:tx d)) t)))
+                                     vec)
+                           retracts (->> hist
+                                         (filter (fn [d] (false? (:added d))))
+                                         (sort-by (comp eid/eid->t :tx)))]
+                       (when (seq retracts)
+                         (let [assert-ts (reduce (fn [m d]
+                                                   (if (:added d)
+                                                     (update m [(:a d) (:v d)]
+                                                             (fnil conj [])
+                                                             (eid/eid->t (:tx d)))
+                                                     m))
+                                                 {}
+                                                 hist)]
+                           (map (fn [r]
+                                  (let [a (:a r)
+                                        v (:v r)
+                                        until (eid/eid->t (:tx r))
+                                        asserted (reduce max 0
+                                                         (filter #(<= % until)
+                                                                 (get assert-ts [a v])))
+                                        vs (distinct (get cur-by-ea [e a]))
+                                        now (cond
+                                              (empty? vs) nil
+                                              (contains? many-attrs a) (set vs)
+                                              :else (first vs))]
+                                    {:entity (render-entity ident-map e)
+                                     :attr a
+                                     :was (render-value ref-attrs ident-map a v)
+                                     :asserted asserted
+                                     :until until
+                                     :now (render-value ref-attrs ident-map a now)}))
+                                retracts))))))
+           (sort-by (juxt :entity :attr))
+           vec))))
 
 (defn context
   "The context document — one readable-EDN belief-state map, the thing a
@@ -618,9 +639,7 @@
         min-t (opt-int! :min-t min-t 1 Long/MAX_VALUE)
         all (api/datoms db :eavt [])
         t (head-t all)
-        ident-map (ident-map db)
-        ref-attrs (ref-attr-idents db)
-        many-attrs (card-many-idents db)
+        {:keys [ident-map ref-attrs many-attrs]} (derive-schema-from-datoms all)
         content (->> all
                      (remove (fn [d] (reserved-attr-ns? (:a d))))
                      (remove (fn [d] (eid/tx-eid? (:e d))))
@@ -642,7 +661,7 @@
                                            (render-value ref-attrs ident-map (:a d) (:v d))]]
                                 (if with-t (conj tuple (eid/eid->t (:tx d))) tuple)))
                             shown)
-             :turns (doc-turns db)}
+             :turns (doc-turns-from-datoms all)}
       corrections? (assoc :corrections
                           (correction-entries db t ident-map ref-attrs many-attrs
                                               current-datoms shown-entities)))))
