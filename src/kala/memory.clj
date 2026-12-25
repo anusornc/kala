@@ -402,11 +402,12 @@
 (defn history
   "The trail of one scope, in t order:
 
-     (history db {:scope :entity :entity eid :attrs #{:proj/name}})
+     (history db {:scope :entity :entity eid-or-ident :attrs #{:proj/name}})
      (history db {:scope :session :session \"run-42\"})
 
   Entity scope is the correction trail — every assertion and retraction
-  of one entity, optionally narrowed to attributes. Session scope is the
+  of one entity (integer eid or ident keyword, matching the MCP history
+  tool and pull), optionally narrowed to attributes. Session scope is the
   provenance trail — every datom the session's turns wrote, joined
   through the spine. Entries are {:e :a :v :t :added}, optionally bounded
   by the pin and inclusive :from-t/:to-t — the pin bounds the trail
@@ -418,10 +419,18 @@
         _ (opt-t! :to-t to-t)
         entries (->> (case scope
                        :entity
-                       (do (when-not (int? entity)
-                             (core/err :memory/bad-option
-                                       ":entity scope needs an entity id" {:entity entity}))
-                           (api/datoms (api/history db) :eavt [entity]))
+                       (let [eid (cond
+                                   (int? entity) entity
+                                   (keyword? entity)
+                                   (or (api/entid db entity)
+                                       (core/err :transact/unknown-ident
+                                                 "No entity with ident"
+                                                 {:ident entity}))
+                                   :else
+                                   (core/err :memory/bad-option
+                                             ":entity scope needs an entity id or ident keyword"
+                                             {:entity entity}))]
+                         (api/datoms (api/history db) :eavt [eid]))
 
                        :session
                        (let [s-eid (require-session! db session)
