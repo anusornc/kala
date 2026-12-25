@@ -301,9 +301,18 @@
     (testing "session scope accepts a session entity id too"
       (let [{:keys [result]} (memory/history db {:scope :session :session s1})]
         (is (pos? (count result)))))
-    (testing "bad handles raise memory kinds"
+    (testing "entity scope accepts an ident keyword identically to its eid"
+      (let [r-id (memory/record conn s1 [[:db/add "named" :db/ident :proj/named]
+                                         [:db/add "named" :proj/name "v1"]])
+            named-eid (get (:tempids r-id) "named")
+            _ (memory/record conn s1 [[:db/add :proj/named :proj/name "v2"]])
+            db2 (api/db conn)]
+        (is (= (memory/history db2 {:scope :entity :entity named-eid})
+               (memory/history db2 {:scope :entity :entity :proj/named})))))
+    (testing "bad handles raise memory kinds (unknown ident raises :transact/unknown-ident)"
       (assert-error :memory/bad-scope (memory/history db {:scope :everything}))
       (assert-error :memory/unknown-session (memory/history db {:scope :session :session "nope"}))
+      (assert-error :transact/unknown-ident (memory/history db {:scope :entity :entity :proj/nope}))
       (assert-error :memory/bad-option (memory/history db {:scope :entity :entity "p"}))
       (assert-error :memory/bad-option (memory/history db {:scope :entity :entity eid :from-t -1})))))
 
