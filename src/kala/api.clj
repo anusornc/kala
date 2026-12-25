@@ -165,7 +165,9 @@
 (defn db-t
   "The db value's transaction counter t — the plain-map read accessor."
   [db]
-  (core/db-t db))
+  (if (remote-db? db)
+    (:t db)
+    (core/db-t db)))
 
 (defn db-storage
   "The storage handle backing a db value — the plain-map read accessor."

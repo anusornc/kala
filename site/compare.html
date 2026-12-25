@@ -53,7 +53,7 @@
   <div class="section-head">
     <div class="eyebrow">TABLE 01 // DATALOG &amp; DATOMIC FAMILY</div>
     <h2>Database engine comparison.</h2>
-    <p class="section-sub">Comparing architecture, licensing, storage, and measured microbenchmarks (<code>n=200</code>, <code>:memory</code>, mean) on identical queries verified across engines.</p>
+    <p class="section-sub">Comparing architecture, licensing, storage, and measured microbenchmarks (<code>n=5,000</code>, Linux Xeon, <code>:memory</code>, mean) on identical queries verified across engines.</p>
   </div>
 
   <div class="table-wrap">
@@ -132,32 +132,32 @@
           <td>RAM-oriented index + pluggable store</td>
         </tr>
         <tr>
-          <td class="sticky-col">Point read <span class="tiny">(n=200)</span></td>
-          <td class="kala-col"><strong>41.8 µs</strong></td>
-          <td>331.6 µs</td>
-          <td>79.5 µs</td>
-          <td>— <span class="tiny">(core suite only)</span></td>
+          <td class="sticky-col">Point read <span class="tiny">(n=5,000)</span></td>
+          <td class="kala-col"><strong>13.6–22.3 µs</strong></td>
+          <td>261.1 µs</td>
+          <td>42.4–44.3 µs</td>
+          <td>76.9 µs</td>
         </tr>
         <tr>
-          <td class="sticky-col">Filtered + input <span class="tiny">(n=200)</span></td>
-          <td class="kala-col"><strong>114.0 µs</strong></td>
-          <td>790.2 µs</td>
-          <td>196.7 µs</td>
-          <td>— <span class="tiny">(core suite only)</span></td>
+          <td class="sticky-col">Filtered + input <span class="tiny">(n=5,000)</span></td>
+          <td class="kala-col"><strong>38.5–41.4 µs</strong></td>
+          <td>782.2 µs</td>
+          <td>237.9–268.2 µs</td>
+          <td>956.2 µs</td>
         </tr>
         <tr>
-          <td class="sticky-col">Join <span class="tiny">(n=200)</span></td>
-          <td class="kala-col">320.8 µs</td>
-          <td>1.2 ms</td>
-          <td><strong>300.0 µs</strong></td>
-          <td>— <span class="tiny">(core suite only)</span></td>
+          <td class="sticky-col">Join <span class="tiny">(n=5,000)</span></td>
+          <td class="kala-col"><strong>2.2 ms</strong></td>
+          <td>3.9 ms</td>
+          <td><strong>2.2–2.3 ms</strong></td>
+          <td>8.2 ms</td>
         </tr>
       </tbody>
     </table>
   </div>
   <p class="table-note">
-    Both benchmark suites assert exact query result equivalence (<code>MATCH across 3 engines</code>) before reporting latencies. Reproduce with <code>clojure -M:bench</code> and <code>clojure -M:bench-datomic --suite=datomic</code>.
-    Numbers above are from the Datomic suite (<code>:memory</code>, mean, <code>n=200</code>); Datahike runs in a separate suite due to shared data-reader tags.
+    Both benchmark suites assert exact query result equivalence (<code>MATCH across 3 engines</code>) before reporting latencies. Measured on an idle 16-vCPU Xeon Linux VM (Docker Temurin 21, <code>:memory</code>, mean, <code>n=5,000</code>). Ranges show core-suite and Datomic-suite runs; Datahike runs in the core suite only due to shared data-reader tags.
+    <a href="https://github.com/anusornc/kala/blob/main/docs/research/lan-bench-2026-12-25.md">Full 4-VM LAN &amp; scale report →</a>
   </p>
 </section>
 

@@ -712,3 +712,38 @@
           (try ((:stop! l)) (catch Exception _))
           (try (client/close c) (catch Exception _))
           (try ((:stop! t)) (catch Exception _)))))))
+
+(deftest recent-db-window-avoids-cold-replay-and-respects-compaction
+  (let [t (tx/start! {:storage :memory :port 0 :compact true})
+        c (client/connect {:host "127.0.0.1" :port (:port t)})
+        replays (atom 0)
+        replay-var (requiring-resolve 'kala.time-travel/replay)
+        orig-replay @replay-var]
+    (try
+      (api/transact c [[:db/add "a" :db/ident :r/name]
+                       [:db/add "a" :db/valueType :db.type/string]
+                       [:db/add "a" :db/cardinality :db.cardinality/one]])
+      (let [db1 (api/db c)
+            _ (api/transact c [[:db/add "e1" :r/name "first"]])
+            db2 (api/db c)
+            _ (api/transact c [[:db/add "e2" :r/name "second"]])
+            db3 (api/db c)]
+        (is (= (inc (api/db-t db1)) (api/db-t db2)))
+        (is (= (inc (api/db-t db2)) (api/db-t db3)))
+        (with-redefs-fn {replay-var (fn [& args]
+                                      (swap! replays inc)
+                                      (apply orig-replay args))}
+          (fn []
+            (is (= #{["first"]} (set (api/q '[:find ?n :where [_ :r/name ?n]] db2))))
+            (is (zero? @replays) "recent pinned db2 must be served from recent-dbs without cold replay")))
+        (let [base (:t (api/compact c))]
+          (is (= base (api/db-t db3)))
+          (let [err (try
+                      (api/q '[:find ?n :where [_ :r/name ?n]] db2)
+                      nil
+                      (catch clojure.lang.ExceptionInfo e e))]
+            (is (some? err))
+            (is (= :db/pruned-t (:kala/error (ex-data err)))))))
+      (finally
+        (client/close c)
+        ((:stop! t))))))

@@ -881,3 +881,19 @@
       (finally
         ((:stop! t))))))
 
+(deftest db-t-returns-remote-db-t
+  (let [t (start-transactor!)
+        conn (client/connect {:host "127.0.0.1" :port (:port t)})]
+    (try
+      (let [d0 (api/db conn)]
+        (is (int? (api/db-t d0)))
+        (is (= (:t d0) (api/db-t d0)))
+        (let [rep (api/transact conn [[:db/add "a" :db/ident :t/name]
+                                      [:db/add "a" :db/valueType :db.type/string]])
+              d1 (api/db conn)]
+          (is (= (:t rep) (api/db-t d1)))
+          (is (= (inc (api/db-t d0)) (api/db-t d1)))))
+      (finally
+        (client/close conn)
+        ((:stop! t))))))
+
