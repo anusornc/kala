@@ -5,43 +5,59 @@
   to durable storage. Reads run against the transactor's db value, pinned
   to a t (as-of), a since view, or history when the request asks."
   (:require [clojure.edn :as edn]
+            [clojure.java.io :as io]
             [kala.api :as api]
             [kala.core :as core]
             [kala.wire :as wire])
-  (:import [java.net InetAddress ServerSocket SocketException]
-           [java.util.concurrent Executors]))
+  (:import [java.net InetAddress ServerSocket Socket SocketException SocketTimeoutException]
+           [java.nio.channels FileChannel FileLock OverlappingFileLockException]
+           [java.nio.file LinkOption OpenOption StandardOpenOption]
+           [java.util.concurrent ArrayBlockingQueue BlockingQueue ConcurrentHashMap
+            RejectedExecutionException SynchronousQueue ThreadFactory ThreadPoolExecutor TimeUnit]
+           [java.util.concurrent.atomic AtomicBoolean AtomicLong]))
 
-;; server state: the single-writer connection atom, the set of notification
-;; listener output streams, a registry of speculative db values (from
-;; :with) addressable by id, since they have no log presence, the
-;; optional :connect token — nil means the wire requires no auth — and
-;; whether the wire may trigger compaction (:compact true, ADR-0010)
-(defrecord TransactorState [conn listeners speculative token compact?])
+;; server state: the single-writer connection atom, the set of active
+;; notification listener entries, a registry of speculative db values (from
+;; :with) addressable by id, since they have no log presence, a monotonic
+;; sequence for speculative ids, the set of accepted client sockets, a stop
+;; flag, the optional :connect token — nil means the wire requires no auth —
+;; and whether the wire may trigger compaction (:compact true, ADR-0010)
+(defrecord TransactorState [conn listeners speculative spec-seq sockets stopped? token compact?])
 
 (def ^:private max-speculative 100)
+(def ^:private listener-queue-capacity 1024)
+(def ^:private default-handshake-timeout-ms 10000)
+(def ^:private default-max-connections 512)
 
 (defn- remember-speculative [state db]
-  (let [id (str "w-" (System/nanoTime))]
+  (let [id (str "w-" (.incrementAndGet ^AtomicLong (:spec-seq state)))]
     (swap! (:speculative state)
-           (fn [entries]
-             (let [entries (conj (vec entries) [id db])]
-               (if (> (count entries) max-speculative)
-                 (subvec entries (- (count entries) max-speculative))
-                 entries))))
+           (fn [{:keys [order by-id]}]
+             (let [order (conj order id)
+                   by-id (assoc by-id id db)]
+               (if (> (count order) max-speculative)
+                 (let [evicted (peek order)]
+                   {:order (pop order)
+                    :by-id (dissoc by-id evicted)})
+                 {:order order
+                  :by-id by-id}))))
     id))
 
 (defn- lookup-speculative [state db-ref]
-  (some (fn [[id db]] (when (= id db-ref) db))
-        @(:speculative state)))
+  (get-in @(:speculative state) [:by-id db-ref]))
 
 (defn- db-at [state {:keys [t since-t history db-ref]}]
-  (or (when db-ref (lookup-speculative state db-ref))
-      (let [db (api/db (:conn state))]
-        (cond
-          history (api/history db)
-          since-t (api/since db since-t)
-          t (api/as-of db t)
-          :else db))))
+  (if (some? db-ref)
+    (or (lookup-speculative state db-ref)
+        (core/err :db/stale-ref
+                  (str "Unknown or evicted speculative db-ref: " (pr-str db-ref))
+                  {:db-ref db-ref}))
+    (let [db (api/db (:conn state))]
+      (cond
+        history (api/history db)
+        since-t (api/since db since-t)
+        t (api/as-of db t)
+        :else db))))
 
 (defn- ok [body]
   (merge {:status :ok} body))
@@ -52,12 +68,49 @@
 (defn- public-datoms [datoms]
   (mapv #(select-keys % [:e :a :v :tx :added]) datoms))
 
+(defn- close-listener! [listeners {:keys [^Socket sock ^BlockingQueue queue ^AtomicBoolean closed? thread] :as entry}]
+  (swap! listeners disj entry)
+  (when (.compareAndSet closed? false true)
+    (.clear queue)
+    (try (.close sock) (catch Exception _))
+    (when-some [^Thread t @thread]
+      (when (not= t (Thread/currentThread))
+        (.interrupt t)))))
+
+(defn- register-listener! [state ^Socket sock out]
+  (let [listeners (:listeners state)
+        ^BlockingQueue queue (ArrayBlockingQueue. (int listener-queue-capacity))
+        closed? (AtomicBoolean. false)
+        thread-ref (atom nil)
+        entry {:sock sock :out out :queue queue :closed? closed? :thread thread-ref}
+        writer (Thread.
+                (fn []
+                  (try
+                    (loop []
+                      (when-not (.get closed?)
+                        (let [msg (.take queue)]
+                          (when-not (.get closed?)
+                            (wire/write-msg out msg)
+                            (recur)))))
+                    (catch InterruptedException _)
+                    (catch Exception _
+                      (close-listener! listeners entry))
+                    (finally
+                      (close-listener! listeners entry)))))]
+    (reset! thread-ref writer)
+    (.setDaemon writer true)
+    (swap! listeners conj entry)
+    (if (.get ^AtomicBoolean (:stopped? state))
+      (do
+        (close-listener! listeners entry)
+        nil)
+      entry)))
+
 (defn- notify! [listeners msg]
-  (doseq [^java.io.OutputStream out @listeners]
-    (try
-      (wire/write-msg out msg)
-      (catch Exception _
-        (swap! listeners disj out)))))
+  (doseq [{:keys [^BlockingQueue queue ^AtomicBoolean closed?] :as entry} @listeners]
+    (when-not (.get closed?)
+      (when-not (.offer queue msg)
+        (close-listener! listeners entry)))))
 
 ;; One handler per op in the wire table (kala.wire/ops); handle-op dispatches
 ;; by lookup, and the transactor test pins the two key sets equal — an op
@@ -158,58 +211,133 @@
         (or (ex-message (ex-cause e)) (ex-message e) "Unparseable request frame")
         {}))
 
-(defn- handle-connection [state lock sock]
+(defn- handle-connection [state ^java.util.concurrent.locks.ReentrantLock lock ^Socket sock handshake-timeout-ms]
   ;; the protocol requires :connect as the first message on every connection;
   ;; a version mismatch gets its structured error and the connection closes.
-  ;; :listen turns the socket into a push channel: the ack is written first,
-  ;; then the socket joins the listener set and receives tx completions.
+  ;; :listen turns the socket into a push channel: the listener joins the set
+  ;; before the ack is written so commits immediately after the ack cannot be
+  ;; missed, and the writer thread starts right after the ack flushes.
   (try
     (with-open [s sock]
-      (let [in (.getInputStream s)
-            out (.getOutputStream s)]
-        (loop [handshaked? false]
-          (when-some [msg (try
-                            (wire/read-msg in)
-                            (catch clojure.lang.ExceptionInfo e
-                              (wire/write-msg out (bad-frame-reply e))
-                              nil))]
-            (let [first-msg? (not handshaked?)
-                  reply (cond
-                          (and first-msg? (not= :connect (:op msg)))
-                          (fail :protocol/connect-required
-                                "First message must be :connect" {:op (:op msg)})
+      (when-not (.get ^AtomicBoolean (:stopped? state))
+        (.setSoTimeout s (int handshake-timeout-ms))
+        (let [in (java.io.BufferedInputStream. (.getInputStream s))
+              out (java.io.BufferedOutputStream. (.getOutputStream s))]
+          (loop [handshaked? false]
+            (let [max-bytes (if handshaked?
+                              wire/max-frame-bytes
+                              wire/pre-handshake-max-frame-bytes)]
+              (when-some [msg (try
+                                (wire/read-msg in max-bytes)
+                                (catch SocketTimeoutException _
+                                  nil)
+                                (catch clojure.lang.ExceptionInfo e
+                                  (wire/write-msg out (bad-frame-reply e))
+                                  nil))]
+                (let [first-msg? (not handshaked?)
+                      reply (cond
+                              (and first-msg? (not= :connect (:op msg)))
+                              (fail :protocol/connect-required
+                                    "First message must be :connect" {:op (:op msg)})
 
-                          first-msg?
-                          (handle state msg)
-
-                          ;; kala.wire/ops owns the single-writer invariant:
-                          ;; whatever it flags :is-write? serializes here
-                          (wire/write-op? (:op msg))
-                          (do
-                            (.lock lock)
-                            (try
+                              first-msg?
                               (handle state msg)
-                              (finally
-                                (.unlock lock))))
 
-                          :else
-                          (handle state msg))]
-              (wire/write-msg out reply)
-              (when (= :listen (:op msg))
-                (swap! (:listeners state) conj out))
-              ;; the handshake is the trust boundary: on the FIRST message
-              ;; any non-ok reply — connect-required, version mismatch, bad
-              ;; or missing token, even a handler error from a poisoned
-              ;; config — ends the connection. Continuing past a refusal
-              ;; would let a client skip :connect and operate unauthenticated
-              ;; (the review-found bypass on ac529e5). After the handshake,
-              ;; per-op failures reply and the connection lives on.
-              (when-not (and first-msg? (not= :ok (:status reply)))
-                (recur true)))))))
+                              ;; kala.wire/ops owns the single-writer invariant:
+                              ;; whatever it flags :is-write? serializes here
+                              (wire/write-op? (:op msg))
+                              (do
+                                (.lock lock)
+                                (try
+                                  (handle state msg)
+                                  (finally
+                                    (.unlock lock))))
+
+                              :else
+                              (handle state msg))]
+                  (cond
+                    (and (= :listen (:op msg)) (= :ok (:status reply)))
+                    (when-some [entry (register-listener! state s out)]
+                      (try
+                        (wire/write-msg out reply)
+                        (.start ^Thread @(:thread entry))
+                        (loop []
+                          (when-not (neg? (.read in))
+                            (recur)))
+                        (catch Throwable _
+                          (close-listener! (:listeners state) entry))
+                        (finally
+                          (close-listener! (:listeners state) entry))))
+
+                    :else
+                    (do
+                      (wire/write-msg out reply)
+                      (when (and first-msg? (= :ok (:status reply)))
+                        (.setSoTimeout s 0))
+                      (when-not (and first-msg? (not= :ok (:status reply)))
+                        (recur true)))))))))))
     (catch Exception e
       ;; one line, no stack trace — the codec-silence posture wire_test
       ;; enforces; parse failures (#32) never reach here
-      (println :CONN-ERR (pr-str (ex-data e)) (.getMessage e)))))
+      (println :CONN-ERR (pr-str (ex-data e)) (.getMessage e)))
+    (finally
+      (.remove ^java.util.Set (:sockets state) sock))))
+
+(defn- validate-pos-int-opt! [opt v]
+  (when-not (and (int? v) (pos? v) (<= v Integer/MAX_VALUE))
+    (core/err :connect/bad-option
+              (str "The transactor " opt " option must be a positive integer")
+              {:option opt})))
+
+(defonce ^:private active-store-locks (ConcurrentHashMap.))
+
+(defn- acquire-store-lock! [path]
+  (let [dir (io/file path)]
+    (.mkdirs dir)
+    (let [real-dir (.toRealPath (.toPath dir) (make-array LinkOption 0))
+          lock-path (.resolve real-dir ".lock")
+          key (str lock-path)
+          owner (Object.)]
+      ;; Check/claim the canonical lock path in-JVM BEFORE opening FileChannel:
+      ;; on POSIX, closing any FileChannel/FD for the same inode immediately
+      ;; drops all fcntl FileLocks held by this process on that inode.
+      (when-not (nil? (.putIfAbsent ^ConcurrentHashMap active-store-locks key owner))
+        (core/err :connect/store-locked
+                  (str "Storage directory is already locked: " path)
+                  {:path (str path)}))
+      (let [ch-ref (atom nil)]
+        (try
+          (let [ch (FileChannel/open lock-path
+                                     (into-array OpenOption
+                                                 [StandardOpenOption/CREATE
+                                                  StandardOpenOption/WRITE]))
+                _ (reset! ch-ref ch)
+                lock (try
+                       (.tryLock ch)
+                       (catch OverlappingFileLockException _ nil))]
+            (if lock
+              [ch lock key owner]
+              (core/err :connect/store-locked
+                        (str "Storage directory is already locked: " path)
+                        {:path (str path)})))
+          (catch Throwable t
+            (when-let [^FileChannel ch @ch-ref]
+              (try (.close ch) (catch Exception _)))
+            (.remove ^ConcurrentHashMap active-store-locks key owner)
+            (throw t)))))))
+
+(defn- release-store-lock! [lock-entry]
+  (when-let [[^FileChannel ch ^FileLock lk key owner] lock-entry]
+    (try
+      (try
+        (when (and lk (.isValid lk))
+          (.release lk))
+        (finally
+          (when ch
+            (try (.close ch) (catch Exception _)))))
+      (finally
+        (when (and key owner)
+          (.remove ^ConcurrentHashMap active-store-locks key owner))))))
 
 (defn start!
   "Start a transactor. Opts: :port (0 picks an ephemeral port), :host,
@@ -218,10 +346,16 @@
   a token that is present must be a non-empty string), :compact (true to
   let clients trigger compaction over the wire — the default refuses
   :compact with :compact/disabled; peer-mode api/compact on the
-  transactor's own connection is unaffected, ADR-0010). Returns a map with
-  :port, :stop!, :acceptor, :conn. The transactor owns one connection;
-  concurrent client writes serialize through it."
-  [{:keys [host port storage path token compact] :or {port 0 storage :memory compact false}}]
+  transactor's own connection is unaffected, ADR-0010),
+  :handshake-timeout-ms (default 10000), :max-connections (default 512).
+  Returns a map with :port, :stop!, :acceptor, :conn. The transactor owns
+  one connection; concurrent client writes serialize through it."
+  [{:keys [host port storage path token compact handshake-timeout-ms max-connections]
+    :or {port 0
+         storage :memory
+         compact false
+         handshake-timeout-ms default-handshake-timeout-ms
+         max-connections default-max-connections}}]
   (when (some? token)
     (when-not (and (string? token) (pos? (.length ^String token)))
       (core/err :connect/bad-token
@@ -230,38 +364,112 @@
     (core/err :connect/bad-option
               "The transactor :compact option must be true or false"
               {:option :compact}))
+  (validate-pos-int-opt! :handshake-timeout-ms handshake-timeout-ms)
+  (validate-pos-int-opt! :max-connections max-connections)
+  (when (and (= :file storage) (not path))
+    (core/err :connect/missing-path "File storage requires :path" {}))
   ;; a truthy non-boolean would silently invert operator intent on the one
   ;; irreversible op, so it is refused above; this one only advises
   (when (and compact (not token))
     (println :WARN ":compact true without a :token — any client that reaches "
              "the wire may prune history (ADR-0010)"))
-  (let [conn (api/connect (if (= :file storage)
-                            {:storage :file :path path}
-                            {:storage storage}))
-        state (->TransactorState conn (atom #{}) (atom []) token (boolean compact))
-        lock (java.util.concurrent.locks.ReentrantLock.)
-        server (ServerSocket. port 50 (InetAddress/getByName (or host "127.0.0.1")))
-        executor (Executors/newCachedThreadPool
-                  (reify java.util.concurrent.ThreadFactory
-                    (newThread [_ r]
-                      (doto (Thread. r) (.setDaemon true)))))
-        acceptor (Thread. (fn []
-                            (loop []
-                              (when-not (.isClosed server)
-                                (try
-                                  (let [sock (.accept server)]
-                                    (.execute executor #(handle-connection state lock sock)))
-                                  (catch SocketException _))
-                                (recur)))))]
-    (.setDaemon acceptor true)
-    (.start acceptor)
-    {:port (.getLocalPort server)
-     :server server
-     :conn conn
-     :acceptor acceptor
-     :stop! (fn []
-              (.close server)
-              (.shutdownNow executor))}))
+  (let [store-lock (when (= :file storage)
+                     (acquire-store-lock! path))
+        server-ref (atom nil)
+        executor-ref (atom nil)]
+    (try
+      (let [conn (api/connect (if (= :file storage)
+                                {:storage :file :path path}
+                                {:storage storage}))
+            sockets (ConcurrentHashMap/newKeySet)
+            stopped? (AtomicBoolean. false)
+            stop-done (promise)
+            state (->TransactorState conn
+                                     (atom #{})
+                                     (atom {:order clojure.lang.PersistentQueue/EMPTY :by-id {}})
+                                     (AtomicLong. 0)
+                                     sockets
+                                     stopped?
+                                     token
+                                     (boolean compact))
+            lock (java.util.concurrent.locks.ReentrantLock.)
+            server (ServerSocket. port 50 (InetAddress/getByName (or host "127.0.0.1")))
+            _ (reset! server-ref server)
+            executor (ThreadPoolExecutor. 0 (int max-connections) 60 TimeUnit/SECONDS
+                                          (SynchronousQueue.)
+                                          (reify ThreadFactory
+                                            (newThread [_ r]
+                                              (doto (Thread. r) (.setDaemon true)))))
+            _ (reset! executor-ref executor)
+            acceptor (Thread.
+                      (fn []
+                        (loop []
+                          (when-not (or (.isClosed server) (.get stopped?))
+                            (try
+                              (let [sock (.accept server)]
+                                (if (.get stopped?)
+                                  (try (.close sock) (catch Exception _))
+                                  (do
+                                    (.add sockets sock)
+                                    (if (.get stopped?)
+                                      (do
+                                        (.remove sockets sock)
+                                        (try (.close sock) (catch Exception _)))
+                                      (try
+                                        (.execute executor #(handle-connection state lock sock handshake-timeout-ms))
+                                        (catch RejectedExecutionException _
+                                          (.remove sockets sock)
+                                          (try (.close sock) (catch Exception _))))))))
+                              (catch SocketException _))
+                            (recur)))))]
+        (.setDaemon acceptor true)
+        (.start acceptor)
+        {:port (.getLocalPort server)
+         :server server
+         :conn conn
+         :acceptor acceptor
+         :stop! (fn []
+                  (when (.compareAndSet stopped? false true)
+                    (try
+                      (try (.close server) (catch Exception _))
+                      (doseq [entry @(:listeners state)]
+                        (close-listener! (:listeners state) entry))
+                      (doseq [^Socket s (vec sockets)]
+                        (try (.close s) (catch Exception _)))
+                      (.shutdownNow executor)
+                      (doseq [^Socket s (vec sockets)]
+                        (try (.close s) (catch Exception _)))
+                      (.clear sockets)
+                      (let [terminated?
+                            (let [deadline (+ (System/nanoTime) (.toNanos TimeUnit/SECONDS 5))]
+                              (loop [interrupted? false]
+                                (let [rem (- deadline (System/nanoTime))]
+                                  (if (<= rem 0)
+                                    (do (when interrupted? (.interrupt (Thread/currentThread)))
+                                        false)
+                                    (let [res (try
+                                                [:ok (.awaitTermination executor rem TimeUnit/NANOSECONDS)]
+                                                (catch InterruptedException _
+                                                  [:interrupted false]))]
+                                      (if (= :interrupted (res 0))
+                                        (recur true)
+                                        (do (when interrupted? (.interrupt (Thread/currentThread)))
+                                            (res 1))))))))]
+                        (if terminated?
+                          (release-store-lock! store-lock)
+                          (when store-lock
+                            (println :STOP-WARN "Executor did not terminate within 5s; keeping store lock pinned"))))
+                      (finally
+                        (deliver stop-done true))))
+                  @stop-done
+                  nil)})
+      (catch Throwable t
+        (when-let [^ServerSocket s @server-ref]
+          (try (.close s) (catch Exception _)))
+        (when-let [^ThreadPoolExecutor ex @executor-ref]
+          (.shutdownNow ex))
+        (release-store-lock! store-lock)
+        (throw t)))))
 
 (defn parse-config
   "The transactor config file: EDN map with :host, :port, :storage, :path,
@@ -273,6 +481,6 @@
 
 (defn -main [config-path & _]
   (let [config (parse-config (slurp config-path))
-        {:keys [port acceptor]} (start! config)]
+        {:keys [port ^Thread acceptor]} (start! config)]
     (println "Transactor listening on" port "storage" (:storage config))
     (.join acceptor)))

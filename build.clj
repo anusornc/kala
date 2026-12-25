@@ -1,5 +1,5 @@
 (ns build
-  "Release packaging: jar + pom with EPL-1.0 notices. Version comes from
+  "Release packaging: jar + pom with Apache-2.0 notices. Version comes from
   the environment RELEASE_VERSION (set by the release workflow from the
   git tag) or defaults to 0.1.0-SNAPSHOT."
   (:require [clojure.tools.build.api :as b]))
@@ -28,8 +28,8 @@
    [:url "https://github.com/anusornc/kala"]
    [:licenses
     [:license
-     [:name "Eclipse Public License - v 1.0"]
-     [:url "https://www.eclipse.org/legal/epl-v10.html"]]]
+     [:name "Apache License, Version 2.0"]
+     [:url "https://www.apache.org/licenses/LICENSE-2.0"]]]
    [:scm [:url "https://github.com/anusornc/kala"]
     [:connection "scm:git:git://github.com/anusornc/kala.git"]
     [:developerConnection "scm:git:ssh://git@github.com/anusornc/kala.git"]]])
@@ -93,8 +93,8 @@
                [:url "https://github.com/anusornc/kala"]
                [:licenses
                 [:license
-                 [:name "Eclipse Public License - v 1.0"]
-                 [:url "https://www.eclipse.org/legal/epl-v10.html"]]]
+                 [:name "Apache License, Version 2.0"]
+                 [:url "https://www.apache.org/licenses/LICENSE-2.0"]]]
                [:scm [:url "https://github.com/anusornc/kala"]
                 [:connection "scm:git:git://github.com/anusornc/kala.git"]
                 [:developerConnection "scm:git:ssh://git@github.com/anusornc/kala.git"]]]}))

@@ -28,10 +28,11 @@
    tail, :cap (default 200) keeps the newest turns with the entities they
    touch — once a turn no longer fits, older ones stop being considered.
 
-   v1 posture: each derivation reads the full :eavt of the viewed db and
-   of its history (history supplies the retracts and the per-turn trail
-   the current view cannot show). The cap bounds the drawing, not the
-   read.
+   v1 posture: graph reads targeted :aevt metadata slices, history when
+   the scoped turn set is non-empty (history supplies the retracts and
+   the per-turn trail the current view cannot show), and only the drawn
+   entities' :eavt slices. turn-datoms reads history; entity-trail reads
+   only the entity's :eavt history slice.
 
    Two drilldown derivations share this seam — the click-throughs the
    monitor's HTTP endpoints and the site exporter both consume:
@@ -56,13 +57,12 @@
 
 (defn- resolve-session
   "A scope :session is a :memory.session/id string or a session entity id."
-  [db handle]
+  [session-id-datoms handle]
   (cond
     (nil? handle) nil
     (int? handle) handle
     (string? handle)
-    (or (ffirst (api/q '[:find ?e :in $ ?id :where [?e :memory.session/id ?id]]
-                       db handle))
+    (or (some #(when (= handle (:v %)) (:e %)) session-id-datoms)
         (core/err :memory/unknown-session
                   "No session carries this handle"
                   {:session handle}))
@@ -120,35 +120,56 @@
         db (cond-> db as-of (api/as-of as-of))
         t (viewed-t db)
         head (eid/tx-eid t)
-        current (api/datoms db :eavt [])
-        ;; history supplies what the current view cannot: retracts and,
-        ;; bounded to the viewed t, every assertion ever made
-        history (->> (api/datoms (api/history db) :eavt [])
-                     (filter #(<= (:tx %) head)))
-        idents (ident-map current)
+        ident-datoms (vec (api/datoms db :aevt [:db/ident]))
+        idents (ident-map ident-datoms)
+        ident-set (into #{} (vals idents))
+        value-type-datoms (vec (api/datoms db :aevt [:db/valueType]))
+        cardinality-datoms (vec (api/datoms db :aevt [:db/cardinality]))
+        tx-instant-datoms (vec (api/datoms db :aevt [:db/txInstant]))
+        session-id-datoms (if (contains? ident-set :memory.session/id)
+                            (vec (api/datoms db :aevt [:memory.session/id]))
+                            [])
+        session-datoms (if (contains? ident-set :memory/session)
+                         (vec (api/datoms db :aevt [:memory/session]))
+                         [])
+        source-datoms (if (contains? ident-set :memory/source)
+                        (vec (api/datoms db :aevt [:memory/source]))
+                        [])
         ;; the current view names attributes by ident keyword — resolve
         ;; the schema's entity ids into that same vocabulary
         string-attrs (into #{} (map idents)
-                           (schema-attrs current idents :db/valueType :db.type/string))
+                           (schema-attrs value-type-datoms idents :db/valueType :db.type/string))
         ref-attrs (into #{} (map idents)
-                        (schema-attrs current idents :db/valueType :db.type/ref))
+                        (schema-attrs value-type-datoms idents :db/valueType :db.type/ref))
         ;; cardinality-one attributes read like names — they label before
         ;; the card-many ones do
         one-attrs (into #{} (map idents)
-                        (schema-attrs current idents :db/cardinality :db.cardinality/one))
-        session-entities (into #{} (map :e)
-                               (filter #(= :memory.session/id (:a %)) current))
+                        (schema-attrs cardinality-datoms idents :db/cardinality :db.cardinality/one))
+        session-entities (into #{} (map :e) session-id-datoms)
         ;; the schema registry — user-transacted attributes and enums —
         ;; is vocabulary, not memory content: attributes label edges,
         ;; they are never nodes
-        schema-entities (into #{} (map :e)
-                              (filter #(= :db/ident (:a %)) current))
+        schema-entities (into #{} (map :e) ident-datoms)
         meta-entities (into session-entities schema-entities)
         ;; turns: every transaction entity, its session attribution, and
         ;; the entities each turn touches
-        turn-eids (into #{} (map :e)
-                        (filter #(= :db/txInstant (:a %)) current))
-        turn-session (session-attributions current)
+        turn-eids (into #{} (map :e) tx-instant-datoms)
+        turn-session (session-attributions session-datoms)
+        turns (->> turn-eids
+                   (map (fn [e] {:t (eid/eid->t e)
+                                 :session (get turn-session e)}))
+                   (sort-by :t))
+        session-handle (resolve-session session-id-datoms session)
+        scoped (cond->> turns
+                 session-handle (filter #(= session-handle (:session %)))
+                 window (filter #(> (:t %) (- t window))))
+        ;; history supplies what the current view cannot: retracts and,
+        ;; bounded to the viewed t, every assertion ever made
+        history (if (seq scoped)
+                  (->> (api/datoms (api/history db) :eavt [])
+                       (filter #(<= (:tx %) head))
+                       vec)
+                  [])
         touched-by (reduce (fn [acc d]
                              (if (and (eid/user-eid? (:e d))
                                       (not (contains? meta-entities (:e d))))
@@ -156,22 +177,12 @@
                                acc))
                            {}
                            history)
-        turns (->> turn-eids
-                   (map (fn [e] {:t (eid/eid->t e)
-                                 :session (get turn-session e)}))
-                   (sort-by :t))
-        session-handle (resolve-session db session)
-        scoped (cond->> turns
-                 session-handle (filter #(= session-handle (:session %)))
-                 window (filter #(> (:t %) (- t window))))
-        ;; entities: what the drawn turns touched, with labels read from
-        ;; the viewed state — the cardinality-one string attribute reads
-        ;; like a name and labels the entity, its attribute namespace
-        ;; kinds it
-        current-by-e (group-by :e current)
         selected (select-turns scoped touched-by cap)
         turn-set (into #{} (map :t) selected)
         entity-set (into #{} (mapcat #(touched-by (:t %))) selected)
+        ;; entities: only the drawn entities' current datoms are needed
+        ;; for labels, kinds, and entity-to-entity ref edges
+        current-by-e (into {} (map (fn [e] [e (vec (api/datoms db :eavt [e]))])) entity-set)
         entities (->> entity-set
                       (map (fn [e]
                              (let [datoms (get current-by-e e)
@@ -184,7 +195,7 @@
                                                              (:v %))
                                                            datoms)))
                                               (some identity))
-                                   kind (namespace (first attrs))]
+                                   kind (some-> (first attrs) namespace)]
                                {:id (str "e" e)
                                 :label (or label (str "e" e))
                                 :kind kind})))
@@ -205,9 +216,8 @@
                                 (not (contains? ref-attrs (:a d))))]
                  (edge-of (if (:added d) :assert :retract) d))
                ;; citations: the writing turn derives from the turn it names
-               (for [d current
-                     :when (and (= :memory/source (:a d))
-                                (contains? turn-set (eid/eid->t (:tx d)))
+               (for [d source-datoms
+                     :when (and (contains? turn-set (eid/eid->t (:tx d)))
                                 (eid/tx-eid? (:v d))
                                 (contains? turn-set (eid/eid->t (:v d))))]
                  {:kind :cite
@@ -215,26 +225,27 @@
                   :to (str "t" (eid/eid->t (:v d)))
                   :attr :memory/source})
                ;; refs: entity-to-entity through ref attributes
-               (for [d current
+               (for [datoms (vals current-by-e)
+                     d datoms
                      :when (and (contains? ref-attrs (:a d))
-                                (contains? entity-set (:e d))
                                 (contains? entity-set (:v d)))]
                  {:kind :ref
                   :from (str "e" (:e d))
                   :to (str "e" (:v d))
-                  :attr (:a d)}))]
+                  :attr (:a d)}))
+        session-labels (into {}
+                             (keep (fn [d]
+                                     (when (string? (:v d))
+                                       [(:e d) (:v d)])))
+                             session-id-datoms)]
     {:t t
      ;; every session of the viewed store, not only the filtered one —
      ;; the filter is a control, the list is the menu
-     :sessions (->> (for [d current
-                          :when (= :memory/session (:a d))]
-                      (:v d))
+     :sessions (->> (map :v session-datoms)
                     frequencies
                     (map (fn [[s n]]
                            {:id s
-                            :label (some #(when (and (= s (:e %)) (string? (:v %)))
-                                           (:v %))
-                                         (filter #(= :memory.session/id (:a %)) current))
+                            :label (get session-labels s)
                             :turns n}))
                     (sort-by :label))
      :turns (map (fn [turn]
@@ -255,13 +266,15 @@
    and appear as rows. As-of bounds the read to the belief state, like
    every derivation here — a turn the view predates lists nothing."
   [db t]
-  (let [head (eid/tx-eid (viewed-t db))
-        turn (eid/tx-eid t)]
-    (if (<= turn head)
-      (->> (api/datoms (api/history db) :eavt [])
-           (filter #(= turn (:tx %)))
-           (mapv (fn [d] [(:e d) (pr-str (:a d)) (pr-str (:v d)) (:added d)])))
-      [])))
+  (if (and (int? t) (>= t core/bootstrap-t))
+    (let [head (eid/tx-eid (viewed-t db))
+          turn (eid/tx-eid t)]
+      (if (<= turn head)
+        (->> (api/datoms (api/history db) :eavt [])
+             (filter #(= turn (:tx %)))
+             (mapv (fn [d] [(:e d) (pr-str (:a d)) (pr-str (:v d)) (:added d)])))
+        []))
+    []))
 
 (defn entity-trail
   "One entity's correction trail: every assert and retract it ever
@@ -270,12 +283,20 @@
    (nil when the turn carries none). As-of bounds the trail to the
    belief state, like every derivation here."
   [db eid]
-  (let [head (eid/tx-eid (viewed-t db))
-        history (api/datoms (api/history db) :eavt [])
-        turn-session (session-attributions history)]
-    (->> (filter #(and (<= (:tx %) head) (= eid (:e %))) history)
-         (mapv (fn [d]
-                 (let [t (eid/eid->t (:tx d))]
-                   [t (pr-str (:a d)) (pr-str (:v d)) (:added d)
-                    (get turn-session (:tx d))])))
-         (sort-by first))))
+  (if-not (int? eid)
+    []
+    (let [head (eid/tx-eid (viewed-t db))
+          rows (->> (api/datoms (api/history db) :eavt [eid])
+                    (filter #(<= (:tx %) head))
+                    vec)
+          turn-session (if (and (seq rows) (some? (api/entid db :memory/session)))
+                         (into {} (api/q '[:find ?tx ?s :in $ [?tx ...]
+                                           :where [?tx :memory/session ?s]]
+                                         db (distinct (map :tx rows))))
+                         {})]
+      (->> rows
+           (mapv (fn [d]
+                   (let [t (eid/eid->t (:tx d))]
+                     [t (pr-str (:a d)) (pr-str (:v d)) (:added d)
+                      (get turn-session (:tx d))])))
+           (sort-by first)))))

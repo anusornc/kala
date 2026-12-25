@@ -6,3 +6,6 @@ target/
 *.class
 *.jar
 .mimosa/
+out/
+*.mp4
+.video_agent/

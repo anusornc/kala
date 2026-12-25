@@ -87,12 +87,17 @@
    :transactor/unknown-op [:op]
    :connect/missing-path []
    :connect/unknown-storage [:storage]
+   :connect/store-locked [:path]
    :client/peer-only [:op]
    :client/error []
    :compact/disabled []
    :db/bad-t [:t :e]
+   :db/pruned-t [:t]
+   :db/stale-ref [:db-ref]
    :db/view-not-writable [:view]
    :storage/non-monotonic-t [:t :last-t]
+   :storage/io-error [:dir]
+   :storage/prune-failed [:t :file]
    :storage/rename-failed [:target]
    :transact/bad-op [:op :tx-data]
    :transact/bad-entity [:e :v :op]
@@ -159,7 +164,10 @@
 (def db-reference-fields [:t :since-t :history :db-ref])
 
 ;; incoming frames larger than this are rejected before allocation
-(def ^:private max-frame-bytes (* 64 1024 1024))
+(def max-frame-bytes (* 64 1024 1024))
+;; unauthenticated pre-handshake frames are capped much lower so peers
+;; cannot force large allocations before passing the :connect gate
+(def pre-handshake-max-frame-bytes (* 64 1024))
 
 (defn- b64-encode [^bytes bs]
   (String. (.encode (Base64/getEncoder) bs) StandardCharsets/UTF_8))
@@ -181,34 +189,38 @@
 
 (defn read-msg
   "One message from the stream, or nil at EOF — clean or mid-frame
-  (a truncated frame never decodes). A frame that arrived whole but
-  cannot be read as EDN throws ex-info carrying {:frame <raw text>}
-  with the reader error as cause (#32) — the transactor turns that
-  into a :protocol/bad-frame reply and closes the connection."
-  [in]
-  (let [dis (DataInputStream. in)]
-    (try
-      (let [len (.readInt dis)]
-        (when (and (pos? len) (<= len max-frame-bytes))
-          (let [buf (byte-array len)
-                read (loop [off 0]
-                       (if (< off len)
-                         (let [n (.read dis buf off (- len off))]
-                           (if (pos? n)
-                             (recur (+ off n))
-                             off))                       ; EOF mid-frame
-                         len))]
-            (when (= read len)
-              (let [frame (String. buf StandardCharsets/UTF_8)]
-                (try
-                  (edn/read-string {:readers {'dos/b64 b64-decode
-                                              'dos/float float
-                                              'dos/uri to-uri}}
-                                   frame)
-                  (catch Exception e
-                    (throw (ex-info "Unparseable frame" {:frame frame} e)))))))))
-      (catch java.io.EOFException _ nil)
-      (catch java.net.SocketException _ nil))))
+  (a truncated frame never decodes). An invalid or oversized frame length
+  throws ex-info before allocating; a frame that arrived whole but cannot
+  be read as EDN throws ex-info carrying {:frame <raw text>} with the
+  reader error as cause (#32) — the transactor turns either into a
+  :protocol/bad-frame reply and closes the connection."
+  ([in] (read-msg in max-frame-bytes))
+  ([in max-bytes]
+   (let [dis (DataInputStream. in)]
+     (try
+       (let [len (.readInt dis)]
+         (when (or (not (pos? len)) (> len (int max-bytes)))
+           (throw (ex-info "Invalid or oversized frame length"
+                           {:len len :max-bytes max-bytes})))
+         (let [buf (byte-array len)
+               read (loop [off 0]
+                      (if (< off len)
+                        (let [n (.read dis buf off (- len off))]
+                          (if (pos? n)
+                            (recur (+ off n))
+                            off))                       ; EOF mid-frame
+                        len))]
+           (when (= read len)
+             (let [frame (String. buf StandardCharsets/UTF_8)]
+               (try
+                 (edn/read-string {:readers {'dos/b64 b64-decode
+                                             'dos/float float
+                                             'dos/uri to-uri}}
+                                  frame)
+                 (catch Exception e
+                   (throw (ex-info "Unparseable frame" {:frame frame} e))))))))
+       (catch java.io.EOFException _ nil)
+       (catch java.net.SocketException _ nil)))))
 
 (defn write-msg
   "Write one message and flush."

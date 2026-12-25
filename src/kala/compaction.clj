@@ -29,8 +29,10 @@
   entity-id allocation counter explicitly — a live-state-only max could
   not recover the ids of entities whose every datom was retracted."
   (:require [kala.core :as core]
-            [kala.storage :as storage])
-  (:import [kala.core Datom]))
+            [kala.storage :as storage]
+            [kala.time-travel :as time-travel])
+  (:import [java.util.concurrent.locks Lock]
+           [kala.core Datom]))
 
 (defn live-raw-datoms
   "The db value's live state as raw storage tuples — [e attr-id v tx true]
@@ -52,9 +54,12 @@
   "The t of storage's current checkpoint, or nil when the store has never
   been compacted."
   [storage]
-  (let [s (storage/get-segment storage storage/checkpoint-segment-id)]
-    (when (and (map? s) (:kala/checkpoint s) (int? (:t s)))
-      (:t s))))
+  (let [cached (storage/cached-checkpoint-base storage)]
+    (if (= ::storage/unknown cached)
+      (let [s (storage/get-segment storage storage/checkpoint-segment-id)]
+        (when (storage/valid-checkpoint? s)
+          (:t s)))
+      cached)))
 
 (defn compact!
   "Compact a peer connection's store: write the checkpoint segment for the
@@ -63,19 +68,22 @@
 
   Crash-safe by ordering (see the namespace): the put acks durable
   before the prune starts, and both halves are idempotent, so re-running
-  after an interruption finishes the job. Concurrent transacts are safe
-  to interleave — they land above the base and never touch the pruned
-  range — and the connection is re-annotated atomically so later as-of
-  reads know where history now begins."
+  after an interruption finishes the job. Serialized with tx/transact on
+  conn, and the connection's ::core/base-t is updated monotonically so
+  later as-of reads know where history now begins."
   [conn]
-  (let [db @conn
-        storage (core/db-storage db)
-        snap (checkpoint db)
-        base (:t snap)
-        pruned (count (storage/log-scan storage 0 base))]
-    (storage/put-segment storage storage/checkpoint-segment-id snap)
-    (storage/prune-log! storage base)
-    ;; swap!, not reset!: a transact landing between the prune and this
-    ;; line keeps its db-after, annotated with the base it now sits above
-    (swap! conn assoc ::core/base-t base)
-    {:t base :datoms (count (:datoms snap)) :pruned pruned}))
+  (locking conn
+    (let [db @conn
+          storage (core/db-storage db)
+          snap (checkpoint db)
+          base (:t snap)
+          ^Lock wlock (.writeLock (time-travel/storage-rw-lock storage))]
+      (.lock wlock)
+      (let [pruned (try
+                     (storage/put-segment storage storage/checkpoint-segment-id snap)
+                     (let [r (storage/prune-log! storage base)]
+                       (if (int? r) r 0))
+                     (finally
+                       (.unlock wlock)))]
+        (swap! conn update ::core/base-t (fnil max 0) base)
+        {:t base :datoms (count (:datoms snap)) :pruned pruned}))))

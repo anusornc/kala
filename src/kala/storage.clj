@@ -24,7 +24,7 @@
      that replays identically (replay starts after the checkpoint's base
      and simply ignores leftover pre-base entries). After pruning, appends
      must exceed up-to-t even when the pruned range held the newest
-     entries."))
+     entries. Implementations should return the count of removed entries."))
 
 (def checkpoint-segment-id
   "The segment id under which compaction stores the checkpoint of live
@@ -33,6 +33,35 @@
   the previous or the new checkpoint — both replayable with whatever log
   remains."
   "kala.checkpoint/current")
+
+(defn valid-checkpoint?
+  "True when v is a kala checkpoint map carrying an integer base :t."
+  [v]
+  (and (map? v) (boolean (:kala/checkpoint v)) (int? (:t v))))
+
+;; Lightweight per-storage cache of the current checkpoint base (:t), or nil
+;; when known to be uncompacted. Stored in a WeakHashMap so entries disappear
+;; once a storage handle is garbage-collected. Unknown custom adapters return
+;; ::unknown and fall back to reading the checkpoint segment.
+(def ^:private checkpoint-bases (java.util.WeakHashMap.))
+
+(defn record-checkpoint-base!
+  "Record storage's current checkpoint base (an integer t, or nil when no
+  valid checkpoint exists)."
+  [storage base]
+  (locking checkpoint-bases
+    (.put ^java.util.Map checkpoint-bases storage (if (int? base) base ::none))))
+
+(defn cached-checkpoint-base
+  "Return storage's cached checkpoint base (integer t), nil when known to
+  have no checkpoint, or ::unknown when storage has not recorded one."
+  [storage]
+  (locking checkpoint-bases
+    (let [v (.get ^java.util.Map checkpoint-bases storage)]
+      (cond
+        (nil? v) ::unknown
+        (= ::none v) nil
+        :else v))))
 
 (defn check-monotonic-t
   "The log's one invariant, enforced at the append seam: t must be strictly

@@ -59,7 +59,15 @@
           dos (DataOutputStream. baos)]
       (.writeInt dos 10)
       (.write dos (.getBytes "abcd" "UTF-8"))
-      (is (nil? (wire/read-msg (DataInputStream. (ByteArrayInputStream. (.toByteArray baos)))))))))
+      (is (nil? (wire/read-msg (DataInputStream. (ByteArrayInputStream. (.toByteArray baos))))))))
+  (testing "invalid or oversized frame lengths throw ex-info before allocating"
+    (doseq [bad-len [0 -5 (inc wire/pre-handshake-max-frame-bytes)]]
+      (let [baos (ByteArrayOutputStream.)
+            dos (DataOutputStream. baos)]
+        (.writeInt dos bad-len)
+        (is (thrown? clojure.lang.ExceptionInfo
+                     (wire/read-msg (DataInputStream. (ByteArrayInputStream. (.toByteArray baos)))
+                                    wire/pre-handshake-max-frame-bytes)))))))
 
 ;; ---- op table -----------------------------------------------------------------
 
@@ -106,6 +114,22 @@
   (testing "unknown kinds fall back to the historical whitelist"
     (is (= [:attribute :e :t :index :op]
            (wire/error-data-keys-for :something/else)))))
+
+(deftest m2-error-data-keys-and-round-trip
+  (testing ":db/stale-ref and :connect/store-locked are registered with exact keys"
+    (is (= [:db-ref] (:db/stale-ref wire/error-data-keys)))
+    (is (= [:db-ref] (wire/error-data-keys-for :db/stale-ref)))
+    (is (= [:path] (:connect/store-locked wire/error-data-keys)))
+    (is (= [:path] (wire/error-data-keys-for :connect/store-locked))))
+  (testing ":db/stale-ref error reply round-trips and survives whitelist filtering"
+    (let [reply {:status :error
+                 :error :db/stale-ref
+                 :message "Unknown or evicted speculative db-ref: \"w-42\""
+                 :db-ref "w-42"}
+          back (round-trip reply)]
+      (is (= reply back))
+      (is (= {:db-ref "w-42"}
+             (select-keys back (wire/error-data-keys-for :db/stale-ref)))))))
 
 (defn- md-code-spans [cell]
   (map #(subs % 1 (dec (count %))) (re-seq #"`[^`]+`" cell)))

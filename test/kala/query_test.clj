@@ -2,9 +2,11 @@
   "Behavioral seam: Datalog queries — pattern clauses, joins incl. reverse
   refs, :in bindings (scalar/tuple/collection/relation/db), find specs,
   EDN string and data forms."
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
             [kala.api :as api]
-            [kala.test-util :refer [define! fresh-conn]]))
+            [kala.core :as core]
+            [kala.test-util :as test-util :refer [assert-error define! fresh-conn]]))
 
 (defn load-fixture! []
   (let [conn (fresh-conn)]
@@ -215,7 +217,7 @@
       (is (nil? (q-one conn '[:find [?n] :where [_ :person/name "Nobody"]]))))
     (testing "string spec joins with spaces"
       (is (string? (q-one conn '[:find [(str ?n)] :where [_ :person/name ?n]])))
-      (is (= 3 (count (clojure.string/split
+      (is (= 3 (count (str/split
                         (q-one conn '[:find [(str ?n)] :where [_ :person/name ?n]])
                         #" ")))))
     (testing "relation spec is the default"
@@ -273,3 +275,346 @@
          (is false "expected ex-info")
          (catch clojure.lang.ExceptionInfo e
            (is (= :query/unknown-ident (:kala/error (ex-data e))))))))
+
+;; ---- M3 (A4.4) selectivity planning & dense-slot edge cases -----------------
+
+(deftest skewed-cardinality-join-plans-selective-first
+  (let [conn (fresh-conn)]
+    (define! conn "n" :person/name :db.type/string)
+    (define! conn "a" :person/age :db.type/long)
+    (define! conn "v" :person/vip :db.type/boolean)
+    (define! conn "nk" :person/nick :db.type/string)
+    (api/transact conn
+                  (into [[:db/add "e0" :person/vip true]
+                         [:db/add "e1999" :person/vip true]]
+                        (mapcat (fn [i]
+                                  [[:db/add (str "e" i) :person/name (str "Person " i)]
+                                   [:db/add (str "e" i) :person/age (mod i 80)]])
+                                (range 2000))))
+    (let [expected #{["Person 0"] ["Person 1999"]}]
+      (is (= expected
+             (set (q-one conn '[:find ?n :where [?p :person/name ?n] [?p :person/vip ?v]]))))
+      (is (= expected
+             (set (q-one conn '[:find ?n :where [?p :person/vip ?v] [?p :person/name ?n]]))))
+      (is (= #{["Person 0" 0] ["Person 1999" 79]}
+             (set (q-one conn '[:find ?n ?a
+                                :where [?p :person/name ?n]
+                                       [?p :person/age ?a]
+                                       [?p :person/vip true]]))))
+      (is (= []
+             (q-one conn '[:find ?n :where [?p :person/name ?n] [?p :person/nick ?nk]])))
+      (is (= []
+             (q-one conn '[:find ?n :in $ ?age
+                           :where [?p :person/name ?n] [?p :person/age ?age]]
+                    999)))
+      (is (= 25
+             (count (q-one conn '[:find ?n :in $ ?age
+                                  :where [?p :person/name ?n] [?p :person/age ?age]]
+                           30)))))
+    (when (= :peer test-util/*access-mode*)
+      (let [calls (atom 0)
+            orig-entity-datoms core/entity-datoms]
+        (with-redefs [core/entity-datoms (fn [db a e]
+                                           (swap! calls inc)
+                                           (orig-entity-datoms db a e))]
+          (let [res (q-one conn '[:find ?n :where [?p :person/name ?n] [?p :person/vip ?v]])]
+            (is (= #{["Person 0"] ["Person 1999"]} (set res)))
+            (is (<= @calls 4)))
+          (reset! calls 0)
+          (is (= [] (q-one conn '[:find ?n :in $ ?age
+                                  :where [?p :person/name ?n] [?p :person/age ?age]]
+                           999)))
+          (is (zero? @calls)))
+        (let [db (api/db conn)
+              t0 (System/nanoTime)]
+          (dotimes [_ 50]
+            (api/q '[:find ?n :where [?p :person/name ?n] [?p :person/vip ?v]] db))
+          (let [elapsed-ms (/ (- (System/nanoTime) t0) 1e6)]
+            (is (< elapsed-ms 500.0) (str "broad-first 50 runs took " elapsed-ms " ms"))))))))
+
+(deftest multi-clause-and-self-joins
+  (let [conn (load-fixture!)
+        alice-id (ffirst (q-one conn '[:find ?p :where [?p :person/name "Alice"]]))
+        bob-id (ffirst (q-one conn '[:find ?p :where [?p :person/name "Bob"]]))
+        carol-id (ffirst (q-one conn '[:find ?p :where [?p :person/name "Carol"]]))]
+    (api/transact conn [[:db/add bob-id :person/friend carol-id]
+                        [:db/add "self" :person/name "Self"]
+                        [:db/add "self" :person/age 40]
+                        [:db/add "self" :person/friend "self"]
+                        [:db/add carol-id :person/friend alice-id]])
+    (testing "3-hop chain join in forward and reverse clause orders"
+      (let [q-fwd '[:find ?cn :where [?a :person/name "Alice"]
+                                     [?a :person/friend ?b]
+                                     [?b :person/friend ?c]
+                                     [?c :person/name ?cn]]
+            q-rev '[:find ?cn :where [?c :person/name ?cn]
+                                     [?b :person/friend ?c]
+                                     [?a :person/friend ?b]
+                                     [?a :person/name "Alice"]]]
+        (is (= #{["Carol"]} (set (q-one conn q-fwd))))
+        (is (= #{["Carol"]} (set (q-one conn q-rev))))))
+    (testing "self-join [?x :person/friend ?x] unbound and pre-bound"
+      (is (= #{["Self"]}
+             (set (q-one conn '[:find ?n :where [?x :person/friend ?x] [?x :person/name ?n]]))))
+      (is (= #{["Self"]}
+             (set (q-one conn '[:find ?n :where [?x :person/name ?n] [?x :person/friend ?x]]))))
+      (is (= #{["Self"]}
+             (set (q-one conn '[:find ?n :where [?x :person/name "Self"]
+                                                [?x :person/friend ?x]
+                                                [?x :person/name ?n]])))))
+    (testing "multi-clause unification across two bound variables"
+      (is (= #{["Carol" "Alice"] ["Self" "Self"]}
+             (set (q-one conn '[:find ?n1 ?n2
+                                :where [?p :person/friend ?f]
+                                       [?p :person/age ?a]
+                                       [?f :person/age ?a]
+                                       [?p :person/name ?n1]
+                                       [?f :person/name ?n2]])))))
+    (testing "empty intermediate short-circuit"
+      (is (= [] (q-one conn '[:find ?a :where [?p :person/name "Nobody"] [?p :person/age ?a]]))))))
+
+(deftest wildcards-and-two-element-patterns
+  (let [conn (load-fixture!)
+        alice-id (ffirst (q-one conn '[:find ?p :where [?p :person/name "Alice"]]))]
+    (define! conn "flag" :person/flag :db.type/boolean)
+    (define! conn "score" :person/score :db.type/long)
+    (api/transact conn [[:db/add alice-id :person/flag false]
+                        [:db/add alice-id :person/score 0]])
+    (testing "2-element pattern"
+      (is (= 3 (count (q-one conn '[:find ?p :where [?p :person/name]])))))
+    (testing "wildcard attribute _ with bound :e and constant :v"
+      (is (= #{["Alice"]}
+             (set (q-one conn '[:find ?n :where [?p :person/name ?n] [?p _ 30] [?p :person/name "Alice"]])))))
+    (testing "wildcard attribute _ with unbound :e and constant :v"
+      (is (= 1 (count (q-one conn '[:find ?p :where [?p _ "Alice"]])))))
+    (testing "all-wildcard pattern"
+      (is (= #{["ok"]}
+             (set (q-one conn '[:find ?x :in $ ?x :where [_ _ _]] "ok"))))
+      (is (= #{["ok"]}
+             (set (q-one conn '[:find ?x :in $ ?x :where [_ :person/age _]] "ok")))))
+    (testing "false and 0 constants are not confused with nil or unbound"
+      (is (= #{["Alice"]}
+             (set (q-one conn '[:find ?n :where [?p :person/flag false] [?p :person/name ?n]]))))
+      (is (= #{["Alice"]}
+             (set (q-one conn '[:find ?n :where [?p :person/score 0] [?p :person/name ?n]])))))))
+
+(deftest with-and-in-binding-edge-cases
+  (let [conn (load-fixture!)
+        alice-id (ffirst (q-one conn '[:find ?p :where [?p :person/name "Alice"]]))
+        carol-id (ffirst (q-one conn '[:find ?p :where [?p :person/name "Carol"]]))]
+    (define! conn "l" :person/like :db.type/string {:cardinality :db.cardinality/many})
+    (api/transact conn [[:db/add alice-id :person/like "chess"]
+                        [:db/add alice-id :person/like "go"]
+                        [:db/add carol-id :person/like "chess"]])
+    (testing ":with multiple vars"
+      (is (= [30 30 30]
+             (q-one conn '[:find [?age ...] :with ?p ?like
+                           :where [?p :person/age ?age] [?p :person/like ?like]]))))
+    (testing ":in combining scalar, collection, and relation"
+      (is (= #{["Alice" "vip" 30]}
+             (set (q-one conn '[:find ?name ?tag ?age
+                                :in $ ?min-age [?name ...] [[?tag ?limit]]
+                                :where [?p :person/name ?name]
+                                       [?p :person/age ?age]
+                                       [(>= ?age ?min-age)]
+                                       [(<= ?age ?limit)]]
+                         28 ["Alice" "Bob"] [["vip" 30]])))))
+    (testing "empty collection and empty relation in :in"
+      (is (= [] (q-one conn '[:find ?n :in $ [?n ...] :where [_ :person/name ?n]] [])))
+      (is (= [] (q-one conn '[:find ?n :in $ [[?n ?a]] :where [?p :person/name ?n] [?p :person/age ?a]] []))))
+    (testing ":in variable projected directly without appearing in :where"
+      (is (= #{["tag"]}
+             (set (q-one conn '[:find ?x :in $ ?x :where [_ :person/name "Alice"]] "tag")))))
+    (testing ":in bound nil is distinct from unbound and integer equiv works"
+      (is (= [[nil]]
+             (vec (q-one conn '[:find ?x :in $ ?x :where [_ :person/name "Alice"]] nil))))
+      (is (= #{["Alice"] ["Carol"]}
+             (set (q-one conn '[:find ?n :in $ ?age :where [?p :person/age ?age] [?p :person/name ?n]]
+                         (int 30))))))))
+
+(deftest fn-expr-chaining-unification-and-errors
+  (let [conn (load-fixture!)]
+    (testing "chained fn-exprs written out of dependency order"
+      (is (= #{["Alice" 62] ["Bob" 52] ["Carol" 62]}
+             (set (q-one conn '[:find ?n ?c
+                                :where [(* ?b 2) ?c]
+                                       [(+ ?a 1) ?b]
+                                       [?p :person/age ?a]
+                                       [?p :person/name ?n]])))))
+    (testing "fn-expr unifying with already-bound variable"
+      (is (= #{["Alice"] ["Carol"]}
+             (set (q-one conn '[:find ?n
+                                :where [?p :person/name ?n]
+                                       [?p :person/age ?a]
+                                       [(+ 20 10) ?a]])))))
+    (testing "fn-expr with _ result slot"
+      (is (= #{["Alice"] ["Bob"] ["Carol"]}
+             (set (q-one conn '[:find ?n :where [?p :person/name ?n] [?p :person/age ?a] [(+ ?a 1) _]])))))
+    (testing ":query/unbound-var variants"
+      (assert-error :query/unbound-var
+                    (q-one conn '[:find ?n :where [?p :person/name ?n] [(< ?missing 10)]]))
+      (assert-error :query/unbound-var
+                    (q-one conn '[:find ?y :where [?p :person/name _] [(+ ?missing 1) ?y]]))
+      (assert-error :query/unbound-var
+                    (q-one conn '[:find ?a :where [(inc ?a) ?b] [(inc ?b) ?a]])))
+    (testing ":query/bad-binding variants"
+      (assert-error :query/bad-binding
+                    (q-one conn '[:find ?y :where [?p :person/name _] [(+ _ 1) ?y]]))
+      (assert-error :query/bad-binding
+                    (q-one conn '[:find ?n :where [?p :person/name ?n] [(+ 1 2) 3]])))
+    (testing "projected rows are persistent vectors, never Object[]"
+      (let [rows (q-one conn '[:find ?n ?a :where [?p :person/name ?n] [?p :person/age ?a]])]
+        (is (every? vector? rows))))))
+
+(deftest attribute-slot-rejects-variables-and-non-keywords
+  (let [conn (load-fixture!)]
+    (testing "A4.2 variable in attribute slot stays :query/bad-attribute"
+      (try (q-one conn '[:find ?a ?v :where [?e ?a ?v]])
+           (is false "expected ex-info")
+           (catch clojure.lang.ExceptionInfo e
+             (is (= :query/bad-attribute (:kala/error (ex-data e))))
+             (is (= '?a (:attribute (ex-data e)))))))
+    (testing "non-keyword attribute stays :query/bad-attribute"
+      (try (q-one conn '[:find ?x :where [?x 5 ?v]])
+           (is false "expected ex-info")
+           (catch clojure.lang.ExceptionInfo e
+             (is (= :query/bad-attribute (:kala/error (ex-data e))))
+             (is (= 5 (:attribute (ex-data e)))))))))
+
+(deftest projection-and-with-dedupe-canonicalize-float-double-and-neg-zero
+  (let [conn (load-fixture!)
+        db (api/db conn)
+        floats (mapv float (range 1 13))]
+    (testing "relation projection collapses (float i) and (double 1.0) while keeping original Float"
+      (let [rows (api/q '[:find ?v
+                          :in $ [?v ...]
+                          :where [_ :person/name "Alice"]]
+                        db (into floats [1.0 (float -0.0) -0.0 0.0]))]
+        (is (= 13 (count rows)))
+        (is (instance? Float (first (some #(when (== 2.0 (first %)) %) rows))))))
+    (testing ":with dedupe-by-idxs collapses equivalent Float/Double and -0.0/+0.0 rows"
+      (let [rows (api/q '[:find ?v :with ?n
+                          :in $ [[?v ?n]]
+                          :where [_ :person/name "Alice"]]
+                        db (into (mapv (fn [f] [f "k"]) floats)
+                                 [[1.0 "k"] [-0.0 "z"] [0.0 "z"]]))]
+        (is (= 13 (count rows)))))))
+
+(deftest float-and-double-value-lookup-across-hash-threshold
+  (let [conn (fresh-conn)]
+    (define! conn "in" :item/name :db.type/string)
+    (define! conn "if" :item/fscore :db.type/float)
+    (define! conn "id" :item/dscore :db.type/double)
+    (define! conn "im" :item/mscore :db.type/float {:cardinality :db.cardinality/many})
+    (define! conn "ie" :item/empty-float :db.type/float)
+    (let [base-tx (into [[:db/add "zneg" :item/name "zneg"]
+                         [:db/add "zneg" :item/fscore (float -0.0)]
+                         [:db/add "zneg" :item/dscore -0.0]
+                         [:db/add "nonex" :item/name "nonex"]
+                         [:db/add "nonex" :item/fscore (float 0.1)]
+                         [:db/add "nonex" :item/dscore 0.1]]
+                        (mapcat (fn [i]
+                                  [[:db/add (str "i" i) :item/name (str "name-" i)]
+                                   [:db/add (str "i" i) :item/fscore (float i)]
+                                   [:db/add (str "i" i) :item/dscore (double i)]
+                                   [:db/add (str "i" i) :item/mscore (float i)]
+                                   [:db/add (str "i" i) :item/mscore (float (+ i 100))]])
+                                (range 1 13)))
+          rep (api/transact conn base-tx)
+          i1 (get-in rep [:tempids "i1"])
+          zneg (get-in rep [:tempids "zneg"])
+          nonex (get-in rep [:tempids "nonex"])
+          db (api/db conn)]
+      (testing ":db.type/float (>8 distinct values) matches Double constant in single and multi-clause queries"
+        (is (= [[i1]] (api/q '[:find ?e :where [?e :item/fscore 1.0]] db)))
+        (is (= [[i1]] (api/q '[:find ?e :where [?e :item/name "name-1"] [?e :item/fscore 1.0]] db)))
+        (is (= [[i1]] (api/q '[:find ?e :where [?e :item/fscore 1.0] [?e :item/name "name-1"]] db)))
+        (is (= [["name-1"]]
+               (api/q '[:find ?n :in $ [?s ...] :where [?e :item/name ?n] [?e :item/fscore ?s]]
+                      db [1.0])))
+        (is (= [[i1]] (api/q '[:find ?e :where [?e :item/mscore 1.0]] db))))
+      (testing ":db.type/double (>8 distinct values) matches Float :in binding"
+        (is (= [[i1]] (api/q '[:find ?e :in $ ?s :where [?e :item/dscore ?s]] db (float 1.0))))
+        (is (= [[i1]] (api/q '[:find ?e :in $ ?s
+                               :where [?e :item/name "name-1"] [?e :item/dscore ?s]]
+                             db (float 1.0)))))
+      (testing "non-exact Double 0.1 does not match stored (float 0.1), while (float 0.1) does"
+        (is (= [] (api/q '[:find ?e :where [?e :item/fscore 0.1]] db)))
+        (is (= [] (api/q '[:find ?e :where [?e :item/name "nonex"] [?e :item/fscore 0.1]] db)))
+        (is (= [[nonex]] (api/q '[:find ?e :in $ ?s :where [?e :item/fscore ?s]] db (float 0.1))))
+        (is (= [[nonex]] (api/q '[:find ?e :where [?e :item/dscore 0.1]] db)))
+        (is (= [] (api/q '[:find ?e :in $ ?s :where [?e :item/dscore ?s]] db (float 0.1)))))
+      (testing "signed zero, NaN, and empty float attribute edge cases"
+        (is (= [[zneg]] (api/q '[:find ?e :where [?e :item/fscore 0.0]] db)))
+        (is (= [[zneg]] (api/q '[:find ?e :where [?e :item/fscore -0.0]] db)))
+        (is (= [[zneg]] (api/q '[:find ?e :in $ ?s :where [?e :item/dscore ?s]] db (float 0.0))))
+        (is (= [[zneg]] (api/q '[:find ?e :in $ ?s :where [?e :item/dscore ?s]] db (float -0.0))))
+        (is (= [] (api/q '[:find ?e :in $ ?s :where [?e :item/fscore ?s]] db Double/NaN)))
+        (is (= [] (api/q '[:find ?e :where [?e :item/fscore 1.0E300]] db)))
+        (is (= [] (api/q '[:find ?e :where [?e :item/empty-float 1.0]] db))))
+      (when (= :peer test-util/*access-mode*)
+        (testing "Infinity and NaN cross-type lookup and selectivity planner behavior in peer mode"
+          (let [inf-rep (api/transact conn [[:db/add "inf" :item/name "inf"]
+                                            [:db/add "inf" :item/fscore Float/POSITIVE_INFINITY]
+                                            [:db/add "inf" :item/dscore Double/POSITIVE_INFINITY]
+                                            [:db/add "nan" :item/name "nan"]
+                                            [:db/add "nan" :item/fscore Float/NaN]
+                                            [:db/add "nan" :item/dscore Double/NaN]])
+                inf-e (get-in inf-rep [:tempids "inf"])
+                db2 (api/db conn)
+                calls (atom 0)
+                orig-entity-datoms core/entity-datoms]
+            (is (= [[inf-e]] (api/q '[:find ?e :where [?e :item/fscore ##Inf]] db2)))
+            (is (= [[inf-e]] (api/q '[:find ?e :in $ ?s :where [?e :item/dscore ?s]]
+                                    db2 Float/POSITIVE_INFINITY)))
+            (is (= [] (api/q '[:find ?e :in $ ?s :where [?e :item/fscore ?s]] db2 Double/NaN)))
+            (is (= [] (api/q '[:find ?e :in $ ?s :where [?e :item/dscore ?s]] db2 Float/NaN)))
+            (with-redefs [core/entity-datoms (fn [d a e]
+                                               (swap! calls inc)
+                                               (orig-entity-datoms d a e))]
+              (is (= [] (api/q '[:find ?e :where [?e :item/name "nonex"] [?e :item/fscore 0.1]] db2)))
+              (is (zero? @calls)))))))))
+
+(deftest query-correctness-regressions
+  (let [conn (fresh-conn)]
+    (define! conn "n" :item/name :db.type/string)
+    (define! conn "r" :item/ref :db.type/ref)
+    (define! conn "b" :item/bytes :db.type/bytes)
+    (define! conn "a" :item/num :db.type/long)
+    (let [rep (api/transact conn [[:db/add "a" :item/name "dup"]
+                                  [:db/add "a" :item/bytes (byte-array [1 2 3])]
+                                  [:db/add "b" :item/name "dup"]
+                                  [:db/add "b" :item/bytes (byte-array [1 2 3])]
+                                  [:db/add "a" :item/ref "b"]
+                                  [:db/add "k" :db/ident :tag/a]
+                                  [:db/add "b" :item/ref :tag/a]])
+          a-eid (get-in rep [:tempids "a"])
+          b-eid (get-in rep [:tempids "b"])
+          db (api/db conn)]
+      (testing "unbound var still raises even alongside a 0-row selective clause"
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Argument not bound"
+                              (q-one conn '[:find ?n :where [(< ?missing 10)] [?p :item/name "Nobody"]]))))
+      (testing ":coll and :string find specs deduplicate without :with"
+        (is (= ["dup"] (q-one conn '[:find [?n ...] :where [?e :item/name ?n]])))
+        (is (= "dup" (q-one conn '[:find [(str ?n)] :where [?e :item/name ?n]]))))
+      (testing "wildcard in :find raises :query/bad-find / :query/bad-aggregate instead of NPE"
+        (doseq [bad-q ['[:find _ :where [_ :item/name _]]
+                       '[:find [_ ...] :where [_ :item/name _]]
+                       '[:find (count _) :where [_ :item/name _]]]]
+          (let [e (try (q-one conn bad-q) nil (catch clojure.lang.ExceptionInfo ex ex))]
+            (is (some? e))
+            (is (contains? #{:query/bad-find :query/bad-aggregate} (:kala/error (ex-data e)))))))
+      (testing "byte-array content equality holds in :find, count-distinct, and :with"
+        (is (= 1 (count (q-one conn '[:find ?b :where [_ :item/bytes ?b]]))))
+        (is (= [[1]] (q-one conn '[:find (count-distinct ?b) :where [_ :item/bytes ?b]])))
+        (is (= 2 (count (q-one conn '[:find ?b :with ?e :where [?e :item/bytes ?b]])))))
+      (testing "reverse pattern resolves keyword entity ref in written :e slot"
+        (is (= [[b-eid]] (api/q '[:find ?who :where [:tag/a :item/_ref ?who]] db)))
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Unknown ident"
+                              (api/q '[:find ?who :where [:tag/missing :item/_ref ?who]] db))))
+      (testing "aggregates over empty/all-nil groups do not crash or emit NaN"
+        (is (= [[nil nil nil nil nil nil]]
+               (api/q '[:find (min ?x) (max ?x) (avg ?x) (median ?x) (variance ?x) (std-dev ?x)
+                        :in $ ?x :where [?e :item/name "dup"]]
+                      db nil))))
+      (is (= a-eid (ffirst (api/q '[:find ?e :where [?e :item/ref ?b] [?b :item/ref :tag/a]] db)))))))

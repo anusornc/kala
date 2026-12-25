@@ -10,8 +10,8 @@
   a peer-only feature and is rejected explicitly in client mode."
   (:require [kala.core :as core]
             [kala.wire :as wire])
-  (:import [java.io BufferedInputStream BufferedOutputStream]
-           [java.net Socket]))
+  (:import [java.io BufferedInputStream BufferedOutputStream IOException]
+           [java.net InetSocketAddress Socket]))
 
 (defrecord ClientConn [socket in out lock token])
 
@@ -19,9 +19,17 @@
 ;; :history. t pins the as-of point (t counter or tx entity id).
 (defrecord RemoteDb [conn mode t spec])
 
+(def ^:private default-connect-timeout-ms 10000)
+
+(defn- validate-timeout-ms! [option v]
+  (when-not (and (int? v) (pos? v) (<= v Integer/MAX_VALUE))
+    (core/err :connect/bad-option
+              (str "Client " option " must be a positive integer (ms)")
+              {:option option})))
+
 (defn- db-extras [{:keys [mode t spec]}]
   (cond
-    spec {:db-ref spec}
+    (some? spec) {:db-ref spec}
     (= mode :as-of) {:t t}
     (= mode :since) {:since-t t}
     (= mode :history) {:history true}
@@ -29,10 +37,26 @@
     t {:t t}
     :else {}))
 
+(defn- close-quietly! [^Socket sock]
+  (when sock
+    (try (.close sock) (catch Exception _))))
+
 (defn- request [^ClientConn c msg]
   (locking (:lock c)
-    (wire/write-msg (:out c) msg)
-    (wire/read-msg (:in c))))
+    (try
+      (wire/write-msg (:out c) msg)
+      (or (wire/read-msg (:in c))
+          (do
+            (close-quietly! (:socket c))
+            (core/err :client/error "Connection closed by transactor" {})))
+      (catch IOException e
+        (close-quietly! (:socket c))
+        (throw (ex-info (or (.getMessage e) "Client I/O error")
+                        {:kala/error :client/error}
+                        e)))
+      (catch clojure.lang.ExceptionInfo e
+        (close-quietly! (:socket c))
+        (throw e)))))
 
 ;; db-marker fields (:t / :since-t / :history / :db-ref) ride only the ops
 ;; the wire table flags :db-reference? — the table is the one place that
@@ -60,7 +84,7 @@
 (defn- refuse!
   "Close the socket and raise through the one reply→exception shape."
   [^Socket sock reply]
-  (.close sock)
+  (close-quietly! sock)
   (raise-from-reply reply))
 
 (defn- check [reply]
@@ -84,22 +108,38 @@
 (defn connect
   "Connect to a running transactor:
   {:host \"127.0.0.1\" :port 4334 :token \"...\"} — :token must match the
-  transactor's when it was started with one. Performs the protocol
-  handshake; a refusal (wrong token, version mismatch) throws."
-  [{:keys [host port token] :or {host "127.0.0.1" port 4334}}]
-  (let [sock (Socket. ^String host (int ^long port))
-        c (->ClientConn sock
-                        (BufferedInputStream. (.getInputStream sock))
-                        (BufferedOutputStream. (.getOutputStream sock))
-                        (Object.)
-                        token)]
+  transactor's when it was started with one. Optional :connect-timeout-ms
+  (default 10000) and :read-timeout-ms (default nil, meaning no read
+  timeout). Performs the protocol handshake; a refusal (wrong token,
+  version mismatch) throws."
+  [{:keys [host port token connect-timeout-ms read-timeout-ms]
+    :or {host "127.0.0.1" port 4334 connect-timeout-ms default-connect-timeout-ms}}]
+  (validate-timeout-ms! :connect-timeout-ms connect-timeout-ms)
+  (when (some? read-timeout-ms)
+    (validate-timeout-ms! :read-timeout-ms read-timeout-ms))
+  (let [sock (Socket.)]
     (try
-      (locking (:lock c)
-        (handshake! sock (:in c) (:out c) token))
+      (.connect sock (InetSocketAddress. ^String host (int port)) (int connect-timeout-ms))
+      (.setSoTimeout sock (int (if read-timeout-ms
+                                 (min connect-timeout-ms read-timeout-ms)
+                                 connect-timeout-ms)))
+      (let [c (->ClientConn sock
+                            (BufferedInputStream. (.getInputStream sock))
+                            (BufferedOutputStream. (.getOutputStream sock))
+                            (Object.)
+                            token)]
+        (locking (:lock c)
+          (handshake! sock (:in c) (:out c) token))
+        (.setSoTimeout sock (int (or read-timeout-ms 0)))
+        (assoc c :connect-timeout-ms connect-timeout-ms))
+      (catch IOException e
+        (try (.close sock) (catch Exception _))
+        (throw (ex-info (or (.getMessage e) "Client connection failed")
+                        {:kala/error :client/error}
+                        e)))
       (catch Exception e
-        (.close sock)
-        (throw e)))
-    c))
+        (try (.close sock) (catch Exception _))
+        (throw e)))))
 
 (defn db
   "A marker for the transactor's current db value."
@@ -190,7 +230,7 @@
   (let [{:keys [t db-ref tx-data tempids]}
         (check (request-db db :with
                            {:op :with :tx-data tx-data}))]
-    {:db-before (->RemoteDb (:conn db) :current (dec t) nil)
+    {:db-before db
      :db-after (->RemoteDb (:conn db) :spec nil db-ref)
      :t t
      :tx-data tx-data
@@ -206,38 +246,49 @@
   on a push channel). Returns {:stop! f}. Callbacks run on the reader
   thread — return fast."
   [^ClientConn c callback]
-  (let [host (.. c socket getInetAddress getHostAddress)
-        port (.. c socket getPort)
-        sock (Socket. ^String host (int ^long port))
-        in (BufferedInputStream. (.getInputStream sock))
-        out (BufferedOutputStream. (.getOutputStream sock))]
+  (let [^Socket s (:socket c)
+        host (.getHostAddress (.getInetAddress s))
+        port (.getPort s)
+        connect-timeout-ms (or (:connect-timeout-ms c) default-connect-timeout-ms)
+        sock (Socket.)]
     (try
-      (handshake! sock in out (:token c))
-      (wire/write-msg out {:op :listen})
-      (let [ack (wire/read-msg in)]
-        (when (not= :ok (:status ack))
-          (refuse! sock ack))
-        (let [stop-flag (atom false)
-              thread (Thread. (fn []
-                                ;; no catch: a stop reads nil through
-                                ;; read-msg's EOF/SocketException rule, and
-                                ;; a throwing callback surfaces on the
-                                ;; thread instead of dying silently
-                                (loop []
-                                  (when-not @stop-flag
-                                    (when-some [msg (wire/read-msg in)]
-                                      (callback msg)
-                                      (recur))))))]
-          (.setDaemon thread true)
-          (.start thread)
-          {:stop! (fn []
-                    (reset! stop-flag true)
-                    (.close sock))}))
+      (.connect sock (InetSocketAddress. ^String host (int port)) (int connect-timeout-ms))
+      (.setSoTimeout sock (int connect-timeout-ms))
+      (let [in (BufferedInputStream. (.getInputStream sock))
+            out (BufferedOutputStream. (.getOutputStream sock))]
+        (handshake! sock in out (:token c))
+        (wire/write-msg out {:op :listen})
+        (let [ack (wire/read-msg in)]
+          (when (not= :ok (:status ack))
+            (refuse! sock ack))
+          (.setSoTimeout sock 0)
+          (let [stop-flag (atom false)
+                thread (Thread. (fn []
+                                  ;; no catch: a stop reads nil through
+                                  ;; read-msg's EOF/SocketException rule, and
+                                  ;; a throwing callback surfaces on the
+                                  ;; thread instead of dying silently
+                                  (loop []
+                                    (when-not @stop-flag
+                                      (when-some [msg (wire/read-msg in)]
+                                        (callback msg)
+                                        (recur))))))]
+            (.setDaemon thread true)
+            (.start thread)
+            {:stop! (fn []
+                      (reset! stop-flag true)
+                      (.close sock))})))
+      (catch IOException e
+        (try (.close sock) (catch Exception _))
+        (throw (ex-info (or (.getMessage e) "Client listen failed")
+                        {:kala/error :client/error}
+                        e)))
       (catch Exception e
-        (.close sock)
+        (try (.close sock) (catch Exception _))
         (throw e)))))
 
 (defn close
   "Close the client's socket."
   [^ClientConn c]
-  (.close (:socket c)))
+  (when-some [^Socket sock (:socket c)]
+    (.close sock)))

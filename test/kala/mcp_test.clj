@@ -5,6 +5,7 @@
   the wire to kala is (a real file-backed server journey lives in the
   e2e script). Runs once, outside the matrix."
   (:require [clojure.edn :as edn]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [kala.api :as api]
             [kala.mcp :as mcp]))
@@ -79,7 +80,13 @@
       (is (= ["entity"] (-> (nth tools 3) :inputSchema :required)))
       (is (= ["scope"] (-> (nth tools 4) :inputSchema :required)))
       (is (= [] (-> (nth tools 0) :inputSchema :required))
-          "context is the default read — no required arguments"))))
+          "context is the default read — no required arguments"))
+    (testing "record tx-data example and history entity schema match accepted inputs"
+      (is (str/includes?
+           (get-in (nth tools 1) [:inputSchema :properties "tx-data" :description])
+           "[[:db/add"))
+      (is (= ["integer" "string"]
+             (get-in (nth tools 4) [:inputSchema :properties "entity" :type]))))))
 
 ;; ---- the tools over a live store ----------------------------------------------
 
@@ -114,11 +121,42 @@
                          {:tx-data "[:db/add [:db/ident :proj/kala] :proj/deploy-command \"a\"]\n[:db/add [:db/ident :proj/kala] :proj/deploy-command \"b\"]"})]
         (is (nil? (-> reply :result :isError)))
         (is (= "b" (-> (read-edn (call! state "context" {:cap 5})) :current first peek)))))
-    (testing "forms that are not all op vectors raise the expected shape"
+    (testing "single op vector without outer brackets wraps and succeeds"
       (let [reply (call! state "record"
-                         {:tx-data "[:db/add [:proj/kala] :proj/deploy-command \"x\"] {:db/id 2}"})]
-        (is (true? (-> reply :result :isError)))
-        (is (= :mcp/bad-edn (:kala/error (read-edn reply))))))))
+                         {:tx-data "[:db/add :proj/kala :proj/deploy-command \"single-op\"]"})]
+        (is (nil? (-> reply :result :isError)))
+        (is (= "single-op" (-> (read-edn (call! state "context" {:cap 5})) :current first peek)))))
+    (testing "bracketed vector-of-ops, vector of maps, and mixed vector succeed"
+      (let [r1 (call! state "record"
+                      {:tx-data "[[:db/add :proj/kala :proj/deploy-command \"bracketed\"]]"})
+            r2 (call! state "record"
+                      {:tx-data "[{:db/id :proj/kala :proj/deploy-command \"map-form\"}]"})
+            r3 (call! state "record"
+                      {:tx-data "[{:db/id \"t1\" :proj/deploy-command \"m1\"} [:db/add :proj/kala :proj/deploy-command \"m2\"]]"})]
+        (is (nil? (-> r1 :result :isError)))
+        (is (nil? (-> r2 :result :isError)))
+        (is (nil? (-> r3 :result :isError)))
+        (is (= "m2" (-> (read-edn (call! state "context" {:cap 5})) :current first peek)))))
+    (testing "single op vector still enforces A6.2 client-side memory checks"
+      (let [r-fn (call! state "record" {:tx-data "[:db.fn/retractEntity :proj/kala]"})
+            r-res (call! state "record" {:tx-data "[:db/add \"datomic.tx\" :memory/session 123]"})]
+        (is (true? (-> r-fn :result :isError)))
+        (is (= :memory/data-only (:kala/error (read-edn r-fn))))
+        (is (true? (-> r-res :result :isError)))
+        (is (= :memory/reserved-attr (:kala/error (read-edn r-res))))))
+    (testing "forms that are not all op vectors or contain trailing non-vectors raise :mcp/bad-edn"
+      (doseq [bad ["[:db/add [:proj/kala] :proj/deploy-command \"x\"] {:db/id 2}"
+                   ""
+                   "42"
+                   ":foo"
+                   "{:db/id 1}"
+                   "[:db/add :proj/kala :proj/deploy-command \"x\"] 42"
+                   "[:db/add :proj/kala :proj/deploy-command \"x\"] nil"
+                   ["[:db/add :proj/kala :proj/deploy-command \"x\"]"]
+                   42]]
+        (let [reply (call! state "record" {:tx-data bad})]
+          (is (true? (-> reply :result :isError)) (pr-str bad))
+          (is (= :mcp/bad-edn (:kala/error (read-edn reply))) (pr-str bad)))))))
 
 (deftest recall-and-read-and-history-work-over-the-tools
   (let [state (state!)
@@ -182,4 +220,31 @@
       (is (= s1 s2) "same-id resume is an upsert"))
     (is (some? (read-edn (call! state "record"
                                 {:tx-data (pr-str [[:db/add proj :proj/deploy-command "x"]])})))))
-)
+  )
+
+(deftest history-entity-resolution-and-validation
+  (let [state (state!)
+        proj (api/entid (api/db (:conn @state)) :proj/kala)]
+    (call! state "record" {:tx-data "[[:db/add :proj/kala :proj/deploy-command \"cmd v1\"]]"})
+    (testing "history resolves an EDN keyword ident string identically to integer eid"
+      (let [by-eid (call! state "history" {:scope ":entity" :entity proj})
+            by-ident (call! state "history" {:scope ":entity" :entity ":proj/kala"})]
+        (is (nil? (-> by-ident :result :isError)))
+        (is (= (read-edn by-eid) (read-edn by-ident)))))
+    (testing "invalid entity inputs raise structured :mcp/bad-argument or :mcp/bad-edn, never :mcp/error"
+      (doseq [bad [":proj/nope" "not-an-ident[" "foo" "42" "" true {} [1] 1.5]]
+        (let [reply (call! state "history" {:scope ":entity" :entity bad})
+              err (read-edn reply)]
+          (is (true? (-> reply :result :isError)) (pr-str bad))
+          (is (= :mcp/bad-argument (:kala/error err)) (pr-str bad))))
+      (let [reply (call! state "history" {:scope ":entity" :entity "[not-an-ident"})
+            err (read-edn reply)]
+        (is (true? (-> reply :result :isError)))
+        (is (= :mcp/bad-edn (:kala/error err)))))
+    (testing "missing entity in :entity scope raises :memory/bad-option; :session scope succeeds"
+      (let [reply (call! state "history" {:scope ":entity"})]
+        (is (true? (-> reply :result :isError)))
+        (is (= :memory/bad-option (:kala/error (read-edn reply)))))
+      (let [reply (call! state "history" {:scope ":session" :session-id "kala-main-test"})]
+        (is (nil? (-> reply :result :isError)))
+        (is (pos? (count (:result (read-edn reply)))))))))
