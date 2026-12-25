@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kala-memory"
+version = "0.6.0"
+description = "Zero-dependency Python client for Kala's time-traveling, provenance-tracked AI agent memory over MCP stdio."
+readme = "README.md"
+license = {text = "Apache-2.0"}
+requires-python = ">=3.10"
+authors = [{name = "Anusorn Chaikaew"}]
+keywords = ["ai-agents", "agent-memory", "mcp", "datalog", "time-travel", "provenance", "kala"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "License :: OSI Approved :: Apache Software License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Database",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://anusornc.github.io/kala/"
+Documentation = "https://anusornc.github.io/kala/docs.html#python-client"
+Repository = "https://github.com/anusornc/kala"
+
+[tool.setuptools.packages.find]
+include = ["kala_memory*"]

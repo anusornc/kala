@@ -182,6 +182,28 @@ docker build -t ghcr.io/anusornc/kala-mcp:0.6.0 -f docker/Dockerfile . && docker
 mcp-publisher login github && mcp-publisher publish
 ```
 
+## Using Kala from Python
+
+A zero-dependency Python client lives in [clients/python/](clients/python/) (wraps `kala-mcp` over stdio — works with Clojure CLI, the standalone `v0.6.0` jar, or Docker; zero pip packages):
+
+```bash
+pip install ./clients/python
+python3 examples/agent-memory-quickstart/demo.py
+```
+
+```python
+from kala_memory import CasFailedError, KalaMemory
+
+with KalaMemory(store_path="./kala-store", session="claude") as mem:
+    mem.define_attr(":proj/deploy-target", "string", "one")
+    mem.define_ident(":proj/runbook")
+    mem.add(":proj/runbook", ":proj/deploy-target", "staging-old")
+    mem.cas(":proj/runbook", ":proj/deploy-target", "staging-old", "staging-eu")
+    print(mem.context(cap=20))
+```
+
+See the full Python guide in the [docs](https://anusornc.github.io/kala/docs.html#python-client) and the real-world [four-agent Case Study](https://anusornc.github.io/kala/case-study.html).
+
 ## Benchmark
 
 ```bash

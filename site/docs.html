@@ -57,6 +57,7 @@
         <div class="nav-group-title">AI Agent Memory</div>
         <a href="#mem-layer">kala.memory Provenance Spine</a>
         <a href="#mcp-server">MCP Server (kala-mcp)</a>
+        <a href="#python-client">Python Client (kala-memory)</a>
         <a href="#monitor">Live Graph Monitor</a>
       </div>
       <div class="nav-group">
@@ -379,10 +380,40 @@ clojure -M:mcp mcp.edn
 clojure -T:build mcp-uberjar
 java -jar target/kala-mcp-*-standalone.jar mcp.edn
 
-# Option C: Docker OCI image
-docker run -i --rm -v /var/data/agent-memory:/data -v $(pwd)/mcp.edn:/mcp.edn:ro \
-  ghcr.io/anusornc/kala-mcp:0.6.0 /mcp.edn</code></pre>
+# Option C: Docker OCI image (matches docker/Dockerfile; build 0.6.0 locally or use :0.5.0)
+docker build -t kala-mcp:0.6.0 -f docker/Dockerfile .
+docker run -i --rm -v $(pwd)/mcp.edn:/data/mcp.edn:ro -v /var/data/agent-memory:/data/store \
+  kala-mcp:0.6.0</code></pre>
       </div>
+    </section>
+
+    <section id="python-client" class="doc-sec" data-keywords="python sdk client kala-memory pip langgraph crewai cas-failed stdio">
+      <h2>Python Client (<code>kala-memory</code>)</h2>
+      <p>Use Kala from Python (3.10+) with zero pip dependencies via <a href="https://github.com/anusornc/kala/tree/main/clients/python"><code>clients/python/</code></a>. It wraps <code>kala-mcp</code> over stdio JSON-RPC (Clojure CLI, standalone jar, or Docker) and raises typed <code>CasFailedError</code> exceptions when concurrent writes collide.</p>
+      <div class="code-panel">
+        <div class="code-head">Python — install &amp; quickstart (no hand-written EDN)</div>
+<pre><code>pip install ./clients/python
+
+from kala_memory import CasFailedError, KalaMemory
+
+with KalaMemory(store_path="./kala-store", session="claude") as mem:
+    mem.define_attr(":proj/deploy-target", "string", "one")
+    mem.define_ident(":proj/runbook")
+    mem.add(":proj/runbook", ":proj/deploy-target", "staging-old")
+
+    mem.cas(":proj/runbook", ":proj/deploy-target", "staging-old", "staging-eu")
+
+    try:
+        mem.cas(":proj/runbook", ":proj/deploy-target", "staging-old", "staging-legacy")
+    except CasFailedError as err:
+        print(f"Blocked stale write; live value is {err.actual!r}")
+
+    print(mem.context(cap=20))
+    print(mem.history(entity=":proj/runbook"))
+    print(mem.read(":proj/runbook", as_of=5))
+    print(mem.recall("[:find ?v :where [:proj/runbook :proj/deploy-target ?v]]"))</code></pre>
+      </div>
+      <p class="doc-note"><strong>Multi-agent Python workers:</strong> Start one transactor (<code>clojure -M:transactor tx.edn</code>) and pass <code>host="127.0.0.1", port=4334, token="..."</code> to <code>KalaMemory(...)</code>. For direct high-throughput TCP without MCP, see <a href="https://github.com/anusornc/kala/blob/main/docs/wire-protocol.md"><code>docs/wire-protocol.md</code></a> (4-byte big-endian length + UTF-8 EDN).</p>
     </section>
 
     <section id="monitor" class="doc-sec" data-keywords="monitor graph view force soup turn rail bipartite follow freeze svg">
