@@ -78,26 +78,29 @@
   {:m {:t @(:head @state)}})
 
 (defn- endpoint-turn
-  "GET /api/turn?t= — the datoms one turn transacted, from history: the
-   click-through for a turn node (derived through kala.monitor.graph)."
-  [state _ {:keys [t]}]
-  (let [t (opt-int :t t nat-int? "a t (non-negative integer)")
-        db (api/db (:conn @state))]
+  "GET /api/turn?t=&as-of= — the datoms one turn transacted, from history:
+   the click-through for a turn node (derived through kala.monitor.graph)."
+  [state _ {:keys [t as-of]}]
+  (let [t (or (opt-int :t t nat-int? "a t (non-negative integer)")
+              (core/err :monitor/bad-param "t is required" {:t t}))
+        as-of (opt-int :as-of as-of nat-int? "a t (non-negative integer)")
+        db (cond-> (api/db (:conn @state)) as-of (api/as-of as-of))]
     {:m {:t t :datoms (graph/turn-datoms db t)}}))
 
 (defn- endpoint-entity
-  "GET /api/entity?id= — the correction trail of one entity: every assert
-   and retract it ever received, each row [t attr value added session]
+  "GET /api/entity?id=&as-of= — the correction trail of one entity: every
+   assert and retract it ever received, each row [t attr value added session]
    attributed to the turn that wrote it and that turn's session (derived
    through kala.monitor.graph). The id is a raw entity id or the graph's
    node-id form (e<eid>)."
-  [state _ {:keys [id]}]
-  (let [eid (or (parse-long id)
-                (when (str/starts-with? id "e")
+  [state _ {:keys [id as-of]}]
+  (let [eid (or (when (string? id) (parse-long id))
+                (when (and (string? id) (str/starts-with? id "e"))
                   (parse-long (subs id 1)))
                 (core/err :monitor/bad-param
                           "id must be an entity id" {:id id}))
-        db (api/db (:conn @state))]
+        as-of (opt-int :as-of as-of nat-int? "a t (non-negative integer)")
+        db (cond-> (api/db (:conn @state)) as-of (api/as-of as-of))]
     {:m {:id eid :trail (graph/entity-trail db eid)}}))
 
 (defn- endpoint-sessions
@@ -127,11 +130,11 @@
                               "/monitor.css" ["monitor.css" "text/css; charset=utf-8"]
                               "/graph-view.js" ["graph-view.js" "application/javascript; charset=utf-8"]
                               "/graph-view.css" ["graph-view.css" "text/css; charset=utf-8"]})
-   "/api/graph" (httpd/handler endpoint-graph state)
-   "/api/head" (httpd/handler endpoint-head state)
-   "/api/turn" (httpd/handler endpoint-turn state)
-   "/api/entity" (httpd/handler endpoint-entity state)
-   "/api/sessions" (httpd/handler endpoint-sessions state)])
+   "/api/graph" (httpd/handler endpoint-graph state {:methods #{"GET"}})
+   "/api/head" (httpd/handler endpoint-head state {:methods #{"GET"}})
+   "/api/turn" (httpd/handler endpoint-turn state {:methods #{"GET"}})
+   "/api/entity" (httpd/handler endpoint-entity state {:methods #{"GET"}})
+   "/api/sessions" (httpd/handler endpoint-sessions state {:methods #{"GET"}})])
 
 ;; ---- main ---------------------------------------------------------------------------
 
@@ -172,17 +175,40 @@
      --seed          record the deterministic fixture (with --store only)
      --port N        the monitor's UI port (default 8091)"
   [args]
-  (loop [args args
-         {:as m} {:port 8091}]
-    (if-let [a (first args)]
-      (cond
-        (= a "--store") (recur (nnext args) (assoc m :store (second args)))
-        (= a "--attach") (recur (nnext args) (assoc m :attach (second args)))
-        (= a "--seed") (recur (next args) (assoc m :seed true))
-        (= a "--port") (recur (nnext args) (assoc m :port (parse-long (second args))))
-        :else (throw (ex-info (str "unknown argument " a)
-                              {:kala/error :monitor/bad-arg :arg a})))
-      m)))
+  (let [m (loop [args args
+                 m {:port 8091}]
+            (if-let [a (first args)]
+              (cond
+                (= a "--store")
+                (let [v (second args)]
+                  (when-not (and (string? v) (not (str/blank? v)))
+                    (core/err :monitor/bad-arg "--store requires a path" {}))
+                  (recur (nnext args) (assoc m :store v)))
+
+                (= a "--attach")
+                (let [v (second args)]
+                  (when-not (and (string? v) (not (str/blank? v)))
+                    (core/err :monitor/bad-arg "--attach requires HOST:PORT[:TOKEN]" {}))
+                  (recur (nnext args) (assoc m :attach v)))
+
+                (= a "--seed")
+                (recur (next args) (assoc m :seed true))
+
+                (= a "--port")
+                (let [raw (second args)
+                      p (when (string? raw) (parse-long raw))]
+                  (when-not (and p (<= 1 p 65535))
+                    (core/err :monitor/bad-arg "--port must be an integer between 1 and 65535" {:port raw}))
+                  (recur (nnext args) (assoc m :port p)))
+
+                :else
+                (core/err :monitor/bad-arg (str "unknown argument " a) {:arg a}))
+              m))]
+    (when (and (:store m) (:attach m))
+      (core/err :monitor/bad-arg "pass either --store or --attach, not both" {}))
+    (when (and (:seed m) (:attach m))
+      (core/err :monitor/bad-arg "--seed is only allowed with --store, never with --attach" {}))
+    m))
 
 (defn parse-attach
   "Parse an --attach target of the form HOST:PORT, HOST:PORT:TOKEN,
@@ -228,39 +254,46 @@
 (defn -main [& args]
   (let [{:keys [store attach seed port]} (parse-args args)
         ;; connect: own a transactor over the store, or ride a running one
-        [conn tx-port stop-transactor]
+        [conn tx-host tx-port stop-transactor]
         (cond
           store
           (let [t (transactor/start! {:storage :file :path store :port 0})]
             [(client/connect {:host "127.0.0.1" :port (:port t)})
+             "127.0.0.1"
              (:port t)
              (:stop! t)])
           attach
-          (let [{:keys [port] :as opts} (parse-attach attach)]
+          (let [{:keys [host port] :as opts} (parse-attach attach)]
             [(client/connect opts)
+             host
              port
              nil])
           :else
           (throw (ex-info "give the monitor a store (--store PATH) or a transactor (--attach HOST:PORT[:TOKEN])"
                           {:kala/error :monitor/bad-arg})))
         head (atom (:t (client/db conn)))
-        ;; the listener: the wire's push channel, bumped on every commit —
-        ;; follow polls head, freeze ignores it (the subscription itself
-        ;; needs no handle; closing the process tears it down)
-        _ (client/listen conn
-                         (fn [{:keys [notification t]}]
-                           (when (= :tx-completed notification)
-                             (reset! head t))))]
+        listener (client/listen conn
+                                (fn [{:keys [notification t]}]
+                                  (when (= :tx-completed notification)
+                                    (reset! head t))))]
     (when seed (seed! conn) (reset! head (:t (client/db conn))))
     (reset! state {:conn conn :head head})
     (let [server (HttpServer/create (InetSocketAddress. "127.0.0.1" (int port)) 0)
+          pool (Executors/newFixedThreadPool 16)
           table (partition 2 (endpoint-table state))]
       (doseq [[path h] table]
         (.createContext server path h))
-      (.setExecutor server (Executors/newCachedThreadPool))
+      (.setExecutor server pool)
+      (.addShutdownHook (Runtime/getRuntime)
+                        (Thread. ^Runnable
+                                 #(do
+                                    (try (.stop server 0) (catch Throwable _))
+                                    (try (.shutdownNow pool) (catch Throwable _))
+                                    (try ((:stop! listener)) (catch Throwable _))
+                                    (try (client/close conn) (catch Throwable _))
+                                    (when stop-transactor
+                                      (try (stop-transactor) (catch Throwable _))))))
       (.start server)
       (println "Kala monitor → http://127.0.0.1:" port)
-      (println "transactor → 127.0.0.1:" tx-port (when stop-transactor "(owned)"))
-      ;; park forever: Ctrl+C (or the process manager) ends everything —
-      ;; the daemon listener dies with the JVM and the store stays on disk
+      (println "transactor →" (str tx-host ":") tx-port (when stop-transactor "(owned)"))
       @(promise))))

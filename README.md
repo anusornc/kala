@@ -177,8 +177,8 @@ user-authenticated commands (bump `server.json`'s version and the image tag
 together on release):
 
 ```bash
-clojure -T:build mcp-uberjar
-docker build -t ghcr.io/anusornc/kala-mcp:0.6.0 -f docker/Dockerfile . && docker push ghcr.io/anusornc/kala-mcp:0.6.0
+RELEASE_VERSION=0.6.0 clojure -T:build mcp-uberjar
+docker build --build-arg JAR_FILE=target/kala-mcp-0.6.0-standalone.jar -t ghcr.io/anusornc/kala-mcp:0.6.0 -f docker/Dockerfile . && docker push ghcr.io/anusornc/kala-mcp:0.6.0
 mcp-publisher login github && mcp-publisher publish
 ```
 

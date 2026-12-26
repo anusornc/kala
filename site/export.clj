@@ -65,9 +65,9 @@
         r1 (memory/record conn "research" [{:db/id "n1" :note/title "wire listen design"
                                             :note/tag ["client" "adr"]}])
         n1 (get-in r1 [:tempids "n1"])
-        _ (memory/record conn "research" [{:db/id "n2" :note/title "single-writer holds"
-                                           :note/tag "core"}])
-        n2 (get-in r1 [:tempids "n2"])
+        r2 (memory/record conn "research" [{:db/id "n2" :note/title "single-writer holds"
+                                            :note/tag "core"}])
+        n2 (get-in r2 [:tempids "n2"])
         r3 (memory/record conn "design" [{:db/id "n3" :note/title "monitor layout"
                                           :note/tag "ui"}])
         n3 (get-in r3 [:tempids "n3"])
@@ -77,17 +77,17 @@
         _ (memory/record conn "research" [[:db/retract n1 :note/tag "adr"]])
         ;; refs: the ops runbook relates to the design note; the release
         ;; note relates to the single-writer note
-        r6 (memory/record conn "ops" [{:db/id "n4" :note/title "ops runbook"
-                                       :note/related n3}])
-        n4 (get-in r6 [:tempids "n4"])
+        _ (memory/record conn "ops" [{:db/id "n4" :note/title "ops runbook"
+                                      :note/related n3}])
         _ (memory/record conn "ops" [{:db/id "n5" :note/title "release checklist"
                                       :note/related n2}])
         ;; a task whose state progresses, then a cross-session citation:
         ;; the design turn cites the research turn it drew from
-        _ (memory/record conn "ops" [{:db/id "t1" :task/title "rotate logs"
-                                             :task/state :task.state/todo}])
-        _ (memory/record conn "ops" [{:db/id "t1" :task/title "rotate logs"
-                                             :task/state :task.state/done}])
+        rt1 (memory/record conn "ops" [{:db/id "t1" :task/title "rotate logs"
+                                        :task/state :task.state/todo}])
+        t1 (get-in rt1 [:tempids "t1"])
+        _ (memory/record conn "ops" [{:db/id t1 :task/title "rotate logs"
+                                      :task/state :task.state/done}])
         _ (memory/record conn "design" [{:db/id "n6" :note/title "view modes spec"
                                          :note/related n1
                                          :memory/source (:tx r1)}])

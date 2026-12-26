@@ -47,18 +47,6 @@
                       " want " (pr-str expected)))
         (System/exit 1))))
 
-(defn- check-wrap! [what f]
-  (let [result (try {:ok (f)}
-                    (catch Throwable e
-                      {:err (.getMessage e)
-                       :kind (:kala/error (ex-data e))
-                       :data (ex-data e)
-                       :cause (some-> (.getCause e) .getMessage)}))]
-    (if-some [{:keys [ok]} (when (contains? result :ok) result)]
-      (println (str "  ok   " what ": " (pr-str ok)))
-      (do (println (str "  THROW " what ": " (pr-str result)))
-          (System/exit 1)))))
-
 (defn- check-eq! [what f expected]
   (let [result (try {:got (f)}
                     (catch Throwable e

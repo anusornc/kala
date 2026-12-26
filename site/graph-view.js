@@ -32,7 +32,14 @@ const GraphView = (() => {
     return n;
   }
 
-  function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;"); }
+  function esc(s) {
+    return String(s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
 
   function svgPoint(svg, e) {
     const r = svg.getBoundingClientRect();
@@ -118,17 +125,17 @@ const GraphView = (() => {
 
   function turnDetailHtml(vm, t, datoms) {
     const lines = datoms.map(([e, a, v, added]) =>
-      `${esc(a)} ${added ? '<span class="good">add</span>' : '<span class="bad">retract</span>'} → ${e} ${esc(v)}`);
-    return `<b>turn node · t = ${t}</b> <span class="dim">${datoms.length} datoms</span><br>` +
+      `${esc(a)} ${added ? '<span class="good">add</span>' : '<span class="bad">retract</span>'} → ${esc(e)} ${esc(v)}`);
+    return `<b>turn node · t = ${esc(t)}</b> <span class="dim">${datoms.length} datoms</span><br>` +
       (lines.length ? lines.join("<br>") : '<span class="dim">no datoms</span>');
   }
 
   function entityDetailHtml(vm, id, trail) {
     const ent = vm.entById.get(id);
     const lines = trail.map(([t, a, v, added, session]) =>
-      `t${t}${session != null ? ` · ${esc(sessionLabel(vm, session))}` : ""} · ` +
+      `t${esc(t)}${session != null ? ` · ${esc(sessionLabel(vm, session))}` : ""} · ` +
       `${esc(a)} ${added ? '<span class="good">+</span>' : '<span class="bad">−</span>'} ${esc(v)}`);
-    return `<b>entity node · ${ent ? esc(ent.label) : id}</b> <span class="dim">correction trail · ${trail.length} datoms</span><br>` +
+    return `<b>entity node · ${ent ? esc(ent.label) : esc(id)}</b> <span class="dim">correction trail · ${trail.length} datoms</span><br>` +
       (lines.length ? lines.join("<br>") : '<span class="dim">no history</span>');
   }
 
@@ -143,9 +150,9 @@ const GraphView = (() => {
       adj.get(e.from).push({ i, other: e.to });
       adj.get(e.to).push({ i, other: e.from });
     });
-    const nodeEls = new Map(), edgeEls = [];
+    const nodeEls = new Map(), edgeEls = new Map();
     svg.querySelectorAll("[data-node]").forEach((el) => nodeEls.set(el.dataset.node, el));
-    svg.querySelectorAll("[data-edge]").forEach((el) => edgeEls.push(el));
+    svg.querySelectorAll("[data-edge]").forEach((el) => edgeEls.set(Number(el.dataset.edge), el));
     const incidentSummary = (id) => {
       const inc = (adj.get(id) || []).map(({ i }) => vm.edges[i]);
       const byKind = {};
@@ -166,7 +173,8 @@ const GraphView = (() => {
       const nEl = nodeEls.get(id);
       if (nEl) nEl.classList.add("on");
       (adj.get(id) || []).forEach(({ i, other }) => {
-        if (edgeEls[i]) edgeEls[i].classList.add("on");
+        const eEl = edgeEls.get(i);
+        if (eEl) eEl.classList.add("on");
         const o = nodeEls.get(other);
         if (o) o.classList.add("nbr");
       });
@@ -177,7 +185,8 @@ const GraphView = (() => {
       const e = vm.edges[i];
       if (!e) return;
       svg.classList.add("hl");
-      edgeEls[i] && edgeEls[i].classList.add("on");
+      const eEl = edgeEls.get(i);
+      if (eEl) eEl.classList.add("on");
       [nodeEls.get(e.from), nodeEls.get(e.to)].forEach((o) => o && o.classList.add("nbr"));
       ctx.detail.innerHTML =
         `<b>${esc(e.kind)} edge</b> <span class="dim">${esc(e.attr)}</span><br>` +
@@ -188,7 +197,7 @@ const GraphView = (() => {
       const n = e.target.closest("[data-node]");
       if (n) { hover(n.dataset.node); return; }
       const el = e.target.closest("[data-edge]");
-      if (el) hoverEdge(edgeEls.indexOf(el));
+      if (el) hoverEdge(Number(el.dataset.edge));
     });
     svg.addEventListener("pointerleave", clear);
     svg.addEventListener("click", (e) => {
@@ -216,8 +225,8 @@ const GraphView = (() => {
     });
     const gE = svgEl("g"), gN = svgEl("g");
     svg.append(gE, gN);
-    const edgeEls = vm.edges.map((e) => {
-      const l = svgEl("line", { class: "edge " + e.kind, "data-edge": e.from });
+    const edgeEls = vm.edges.map((e, i) => {
+      const l = svgEl("line", { class: "edge " + e.kind, "data-edge": String(i) });
       if (e.kind === "assert") l.style.stroke = vm.colorOf(vm.byT.get(e.from) ? vm.byT.get(e.from).session : null);
       gE.append(l);
       return l;
@@ -284,6 +293,7 @@ const GraphView = (() => {
       }
     }
     function loop() {
+      if (!svg.isConnected) { raf = 0; return; }
       step(); paint();
       raf = (alpha > 0.013 || dragging) ? requestAnimationFrame(loop) : 0;
     }
@@ -315,7 +325,9 @@ const GraphView = (() => {
 
   function renderRail(ctx, vm, stage) {
     const STEP = 16, PADL = 240, PADR = 40, RAIL_Y = 120, ROW_H = 17, GAP = 9;
-    const X = (t) => PADL + (t - 1) * STEP;
+    const minT = vm.turns.length ? vm.turns[0].t : 1;
+    const maxT = vm.turns.length ? vm.turns[vm.turns.length - 1].t : Math.max(1, vm.t);
+    const X = (t) => PADL + (t - minT) * STEP;
     const ents = [...vm.entities].sort(byFirstTouch(vm));
     const rowLast = [];
     for (const e of ents) {
@@ -328,15 +340,13 @@ const GraphView = (() => {
       e.row = r;
     }
     const rowY = (e) => RAIL_Y + 44 + e.row * ROW_H;
-    const maxT = Math.max(1, vm.t);
-    const W = PADL + maxT * STEP + PADR;
+    const W = PADL + Math.max(1, maxT - minT + 1) * STEP + PADR;
     const H = RAIL_Y + 44 + rowLast.length * ROW_H + 70;
     const svg = svgEl("svg", { width: W, height: H });
     svg.append(svgEl("text", { x: 16, y: 24, class: "cap" },
       "turn rail — one diamond per turn, left→right = t; entity lanes below, dots at touching turns"));
-    const nodeEls = new Map(), edgeEls = [];
     // citation arcs above the rail
-    vm.edges.forEach((e) => {
+    vm.edges.forEach((e, i) => {
       if (e.kind !== "cite") return;
       const from = vm.byT.get(e.from), to = vm.byT.get(e.to);
       if (!from || !to) return;
@@ -344,31 +354,27 @@ const GraphView = (() => {
       const h = Math.min(56, 12 + Math.abs(x2 - x1) / 6);
       const el = svgEl("path", {
         d: `M ${x1} ${RAIL_Y - 12} Q ${(x1 + x2) / 2} ${RAIL_Y - 12 - h} ${x2} ${RAIL_Y - 12}`,
-        class: "edge cite", "data-edge": e.from,
+        class: "edge cite", "data-edge": String(i),
       });
       svg.append(el);
     });
-    svg.append(svgEl("line", { x1: X(1), y1: RAIL_Y, x2: X(maxT), y2: RAIL_Y, class: "railline" }));
-    for (let t = 1; t <= maxT; t += 10)
+    svg.append(svgEl("line", { x1: X(minT), y1: RAIL_Y, x2: X(maxT), y2: RAIL_Y, class: "railline" }));
+    for (let t = minT; t <= maxT; t += 10)
       svg.append(svgEl("text", { x: X(t), y: RAIL_Y + 26, class: "tlab", "text-anchor": "middle" }, "t" + t));
     // entity lanes
     for (const e of ents) {
       const y = rowY(e), sp = vm.span.get(e.id);
       if (sp) {
         svg.append(svgEl("line", { x1: X(sp.first), y1: y, x2: X(sp.last), y2: y, class: "lane" }));
-        const dot = svgEl("circle", { class: "node entity", "data-node": e.id, cx: X(sp.first), cy: y, r: 4.5 });
-        nodeEls.set(e.id, dot);
-        svg.append(dot);
+        svg.append(svgEl("circle", { class: "node entity", "data-node": e.id, cx: X(sp.first), cy: y, r: 4.5 }));
         svg.append(svgEl("text", { x: X(sp.first) - 8, y: y + 3.5, class: "elab", "text-anchor": "end" }, e.label));
       } else {
-        const dot = svgEl("circle", { class: "node entity", "data-node": e.id, cx: 60, cy: y, r: 4.5 });
-        nodeEls.set(e.id, dot);
-        svg.append(dot);
+        svg.append(svgEl("circle", { class: "node entity", "data-node": e.id, cx: 60, cy: y, r: 4.5 }));
         svg.append(svgEl("text", { x: 52, y: y + 3.5, class: "elab", "text-anchor": "end" }, e.label));
       }
     }
     // touch dots
-    vm.edges.forEach((e) => {
+    vm.edges.forEach((e, i) => {
       if (e.kind === "cite" || e.kind === "ref") return;
       const turn = vm.byT.get(e.from);
       if (!turn) return;
@@ -377,15 +383,15 @@ const GraphView = (() => {
       const x = X(turn.t), y = rowY(ent);
       let el;
       if (e.kind === "assert") {
-        el = svgEl("circle", { class: "edge touch assert", "data-edge": e.from, cx: x, cy: y, r: 3 });
+        el = svgEl("circle", { class: "edge touch assert", "data-edge": String(i), cx: x, cy: y, r: 3 });
         el.style.fill = vm.colorOf(turn.session);
       } else {
-        el = svgEl("rect", { class: "edge touch retract", "data-edge": e.from, x: x - 3, y: y - 3, width: 6, height: 6 });
+        el = svgEl("rect", { class: "edge touch retract", "data-edge": String(i), x: x - 3, y: y - 3, width: 6, height: 6 });
       }
       svg.append(el);
     });
     // ref edges: entity-to-entity, drawn as arcs between the lanes
-    vm.edges.forEach((e) => {
+    vm.edges.forEach((e, i) => {
       if (e.kind !== "ref") return;
       const sf = vm.span.get(e.from), st = vm.span.get(e.to);
       const ef = vm.entById.get(e.from), et = vm.entById.get(e.to);
@@ -393,7 +399,7 @@ const GraphView = (() => {
       const x1 = X(sf.last), y1 = rowY(ef), x2 = X(st.last), y2 = rowY(et);
       svg.append(svgEl("path", {
         d: `M ${x1} ${y1} Q ${(x1 + x2) / 2} ${(y1 + y2) / 2 - 14} ${x2} ${y2}`,
-        class: "edge ref", "data-edge": e.from,
+        class: "edge ref", "data-edge": String(i),
       }));
     });
     // turn diamonds on the rail (last, so they sit on top)
@@ -404,7 +410,6 @@ const GraphView = (() => {
         transform: `translate(${X(t.t)},${RAIL_Y}) rotate(45)`,
       });
       el.style.fill = vm.colorOf(t.session);
-      nodeEls.set(t.id, el);
       svg.append(el);
     }
     stage.append(svg);
@@ -415,15 +420,18 @@ const GraphView = (() => {
 
   function renderColumns(ctx, vm, stage) {
     const ROW_T = 13.5, TOP = 46, XL = 130, XR = 880, W = 1060;
-    const H = TOP + Math.max(1, vm.t) * ROW_T + 30;
-    const turnY = (t) => TOP + (t - 1) * ROW_T;
+    const minT = vm.turns.length ? vm.turns[0].t : 1;
+    const maxT = vm.turns.length ? vm.turns[vm.turns.length - 1].t : Math.max(1, vm.t);
+    const spanT = Math.max(1, maxT - minT + 1);
+    const H = TOP + spanT * ROW_T + 30;
+    const turnY = (t) => TOP + (t - minT) * ROW_T;
     const ents = [...vm.entities].sort(byFirstTouch(vm));
     const ROW_E = (H - TOP - 30) / Math.max(1, ents.length);
     const entY = new Map(ents.map((e, i) => [e.id, TOP + i * ROW_E + ROW_E / 2]));
     const svg = svgEl("svg", { width: W, height: H });
     svg.append(svgEl("text", { x: XL - 20, y: 24, class: "cap" }, "turns — t order ↓"));
     svg.append(svgEl("text", { x: W - 12, y: 24, class: "cap", "text-anchor": "end" }, "entities — first-touch order ↓"));
-    vm.edges.forEach((e) => {
+    vm.edges.forEach((e, i) => {
       const from = vm.byT.get(e.from);
       let el;
       if (e.kind === "cite") {
@@ -432,27 +440,26 @@ const GraphView = (() => {
         const y1 = turnY(from.t), y2 = turnY(to.t);
         el = svgEl("path", {
           d: `M ${XL + 8} ${y1} C ${XL - 36} ${y1} ${XL - 36} ${y2} ${XL + 8} ${y2}`,
-          class: "edge cite", "data-edge": e.from,
+          class: "edge cite", "data-edge": String(i),
         });
       } else if (e.kind === "ref") {
         if (!entY.has(e.from) || !entY.has(e.to)) return;
         const y1 = entY.get(e.from), y2 = entY.get(e.to);
         el = svgEl("path", {
           d: `M ${XR + 10} ${y1} C ${XR + 60} ${y1} ${XR + 60} ${y2} ${XR + 10} ${y2}`,
-          class: "edge ref", "data-edge": e.from,
+          class: "edge ref", "data-edge": String(i),
         });
       } else {
         if (!from || !entY.has(e.to)) return;
         const y1 = turnY(from.t), y2 = entY.get(e.to), mid = (XL + XR) / 2;
         el = svgEl("path", {
           d: `M ${XL + 8} ${y1} C ${mid} ${y1} ${mid} ${y2} ${XR - 10} ${y2}`,
-          class: "edge " + e.kind, "data-edge": e.from,
+          class: "edge " + e.kind, "data-edge": String(i),
         });
         if (e.kind === "assert") el.style.stroke = vm.colorOf(from.session);
       }
       svg.append(el);
     });
-    const nodeEls = new Map();
     for (const t of vm.turns) {
       const y = turnY(t.t);
       const el = svgEl("rect", {
@@ -461,16 +468,13 @@ const GraphView = (() => {
         transform: `translate(${XL},${y}) rotate(45)`,
       });
       el.style.fill = vm.colorOf(t.session);
-      nodeEls.set(t.id, el);
       svg.append(el);
-      if (t.t % 10 === 1)
+      if ((t.t - minT) % 10 === 0)
         svg.append(svgEl("text", { x: XL + 14, y: y + 3.5, class: "tlab" }, "t" + t.t));
     }
     ents.forEach((e) => {
       const y = entY.get(e.id);
-      const el = svgEl("circle", { class: "node entity", "data-node": e.id, cx: XR, cy: y, r: 4.5 });
-      nodeEls.set(e.id, el);
-      svg.append(el);
+      svg.append(svgEl("circle", { class: "node entity", "data-node": e.id, cx: XR, cy: y, r: 4.5 }));
       svg.append(svgEl("text", { x: XR + 12, y: y + 3.5, class: "elab" }, e.label));
     });
     stage.append(svg);

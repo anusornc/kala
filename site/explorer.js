@@ -43,19 +43,18 @@ function scopePayload(payload, sessionLabel, asOf) {
   const keptIds = new Set(kept.map((t) => t.id));
   const entById = new Map(payload.entities.map((e) => [e.id, e]));
   const keptEnts = new Set();
-  const edges2 = edges.filter((e) => {
+  const nonRefEdges = edges.filter((e) => {
     if (e.kind === "cite") return keptIds.has(e.from) && keptIds.has(e.to);
-    if (e.kind === "ref") {
-      const ok = entById.has(e.from) && entById.has(e.to);
-      if (ok) { keptEnts.add(e.from); keptEnts.add(e.to); }
-      return ok;
-    }
+    if (e.kind === "ref") return false;
     // assert/retract: from is a turn, to an entity
     if (!keptIds.has(e.from)) return false;
     if (entById.has(e.to)) { keptEnts.add(e.to); return true; }
     if (keptIds.has(e.to)) return true;
     return false;
   });
+  const refEdges = edges.filter((e) =>
+    e.kind === "ref" && keptEnts.has(e.from) && keptEnts.has(e.to));
+  const edges2 = nonRefEdges.concat(refEdges);
   return {
     t: asOf != null ? asOf : payload.t,
     sessions: payload.sessions,
@@ -79,7 +78,8 @@ function drillTurn(t) {
 
 function drillEntity(id) {
   state.pinned = true;
-  const trail = (state.payload.trails || {})[id] || [];
+  const rawTrail = (state.payload.trails || {})[id] || [];
+  const trail = state.asOf != null ? rawTrail.filter((row) => row[0] <= state.asOf) : rawTrail;
   detailEl.innerHTML = GraphView.entityDetailHtml(state.vm, id, trail);
   detailEl.hidden = false;
 }
@@ -126,8 +126,8 @@ function render() {
   state.payload = scoped;
   const nNodes = state.vm.turns.length + state.vm.entities.length;
   const scopeTxt = [
-    state.session ? "session " + state.session : "all sessions",
-    state.asOf != null ? "turns up to t" + state.asOf : "head t" + raw.t,
+    state.session ? "session " + esc(state.session) : "all sessions",
+    state.asOf != null ? "turns up to t" + esc(state.asOf) : "head t" + esc(raw.t),
   ].join(" · ");
   $("#stat").innerHTML =
     `<b>${nNodes}</b> nodes (turn ${state.vm.turns.length} · entity ${state.vm.entities.length})` +

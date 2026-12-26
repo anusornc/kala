@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Project-level E2E for Kala: the real user journeys, over real processes.
 #
-#   e2e.sh              # all four journeys
+#   e2e.sh              # all journeys (transactor, release, demo, web, monitor, mcp)
 #   e2e.sh transactor   # boot the transactor as a process, drive it from a
 #                       #   separate client process, SIGKILL it mid-life,
 #                       #   restart on the same storage directory, and prove
@@ -23,12 +23,21 @@ JOURNEY=${1:-all}
 pass=0
 fail=0
 GLOBAL_TX_PID=""
+GLOBAL_MCP_PID=""
+GLOBAL_TMP_DIRS=()
 
 cleanup_tx() {
   if [ -n "$GLOBAL_TX_PID" ]; then
     kill -9 "$GLOBAL_TX_PID" 2>/dev/null
     wait "$GLOBAL_TX_PID" 2>/dev/null
   fi
+  if [ -n "$GLOBAL_MCP_PID" ]; then
+    kill -9 "$GLOBAL_MCP_PID" 2>/dev/null
+    wait "$GLOBAL_MCP_PID" 2>/dev/null
+  fi
+  for d in "${GLOBAL_TMP_DIRS[@]:-}"; do
+    [ -n "$d" ] && rm -rf "$d" 2>/dev/null || true
+  done
 }
 trap cleanup_tx EXIT
 
@@ -205,6 +214,7 @@ journey_release() {
 journey_mcp() {
   local DIR SRV waited
   DIR=$(mktemp -d /tmp/kala-mcp-e2e-XXXXXX)
+  GLOBAL_TMP_DIRS+=("$DIR")
   cat > "$DIR/mcp.edn" <<EOF
 {:conn {:storage :file :path "$DIR/store"}
  :session "journey-7"}
@@ -216,6 +226,7 @@ EOF
   mkfifo "$DIR/in"
   clojure -M:mcp "$DIR/mcp.edn" >"$DIR/out" 2>>"$DIR/server.log" <"$DIR/in" &
   SRV=$!
+  GLOBAL_MCP_PID=$SRV
   exec 9>"$DIR/in"
   printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"record","arguments":{"tx-data":"[[:db/add \"note-attr\" :db/ident :proj/note] [:db/add \"note-attr\" :db/valueType :db.type/string] [:db/add \"note-attr\" :db/cardinality :db.cardinality/one] [:db/add \"p\" :proj/note \"journey\"]]"}}}' >&9
   waited=0
@@ -224,6 +235,7 @@ EOF
     if [ "$waited" -gt 60 ]; then
       bad "mcp server never answered the record"
       exec 9>&-; kill -9 "$SRV" 2>/dev/null
+      GLOBAL_MCP_PID=""
       tail -5 "$DIR/server.log"
       return 1
     fi
@@ -232,6 +244,7 @@ EOF
   kill -9 "$SRV" 2>/dev/null
   wait "$SRV" 2>/dev/null
   SRV=""
+  GLOBAL_MCP_PID=""
   exec 9>&-
   ok "mcp server recorded a turn and was SIGKILLed mid-life"
 
@@ -262,6 +275,10 @@ journey_web() {
   run_expect "web demo API E2E passes" "0 failed" web/e2e.sh
 }
 
+journey_monitor() {
+  run_expect "monitor API E2E passes" "0 failed" web/monitor-e2e.sh
+}
+
 # ---- dispatch ---------------------------------------------------------------------
 
 case "$JOURNEY" in
@@ -269,16 +286,18 @@ case "$JOURNEY" in
   release) journey_release ;;
   demo) journey_demo ;;
   web) journey_web ;;
+  monitor) journey_monitor ;;
   mcp) journey_mcp ;;
   all)
     journey_transactor
     journey_release
     journey_demo
     journey_web
+    journey_monitor
     journey_mcp
     ;;
   *)
-    echo "unknown journey: $JOURNEY (use all|transactor|release|demo|web|mcp)"
+    echo "unknown journey: $JOURNEY (use all|transactor|release|demo|web|monitor|mcp)"
     exit 2
     ;;
 esac

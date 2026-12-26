@@ -46,32 +46,39 @@ jobs:
       - name: Behavioral matrix (final gate before publishing)
         run: clojure -M:test
 
-      - name: Build release jar from the tag
+      - name: Build and verify all release artifacts before publishing
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           echo "Releasing $VERSION"
-          RELEASE_VERSION="$VERSION" clojure -T:build jar
+          RELEASE_VERSION="$VERSION" clojure -T:build install
+          RELEASE_VERSION="$VERSION" clojure -T:build mcp-jar
+          RELEASE_VERSION="$VERSION" clojure -T:build mcp-uberjar
           echo "JAR_NAME=kala-$VERSION.jar" >> "$GITHUB_ENV"
+          echo "MCP_JAR_NAME=kala-mcp-$VERSION.jar" >> "$GITHUB_ENV"
+          echo "MCP_UBER_NAME=kala-mcp-$VERSION-standalone.jar" >> "$GITHUB_ENV"
 
-      - name: Deploy to Clojars
+      - name: Deploy kala to Clojars
         run: RELEASE_VERSION="${GITHUB_REF_NAME#v}" clojure -T:build deploy
         env:
           CLOJARS_USERNAME: ${{ secrets.CLOJARS_USERNAME }}
           CLOJARS_PASSWORD: ${{ secrets.CLOJARS_PASSWORD }}
 
-      - name: Build and deploy the kala-mcp artifact (same release train)
+      - name: Deploy kala-mcp to Clojars (same release train)
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          RELEASE_VERSION="$VERSION" clojure -T:build mcp-jar
-          echo "MCP_JAR_NAME=kala-mcp-$VERSION.jar" >> "$GITHUB_ENV"
+          RELEASE_VERSION="$VERSION" clojure -T:build install
           RELEASE_VERSION="$VERSION" clojure -T:build mcp-deploy
+          RELEASE_VERSION="$VERSION" clojure -T:build mcp-uberjar
         env:
           CLOJARS_USERNAME: ${{ secrets.CLOJARS_USERNAME }}
           CLOJARS_PASSWORD: ${{ secrets.CLOJARS_PASSWORD }}
 
       - name: Attach jars to a GitHub release
         run: |
-          gh release create "$GITHUB_REF_NAME" "target/$JAR_NAME" "target/$MCP_JAR_NAME" \
+          gh release create "$GITHUB_REF_NAME" \
+            "target/$JAR_NAME" \
+            "target/$MCP_JAR_NAME" \
+            "target/$MCP_UBER_NAME" \
             --title "kala $GITHUB_REF_NAME" \
             --generate-notes
         env:

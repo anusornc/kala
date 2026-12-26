@@ -5,7 +5,11 @@
 const $ = (s) => document.querySelector(s);
 
 async function postJSON(url, body) {
-  const res = await fetch(url, { method: "POST", body });
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/edn; charset=utf-8" },
+    body,
+  });
   return res.json();
 }
 
@@ -66,35 +70,43 @@ async function runQuery() {
   const status = $("#q-status");
   status.textContent = "running…";
   const asOf = $("#asof").value;
-  const data = await postJSON("/api/query" + (asOf ? "?as-of=" + asOf : ""), $("#q").value);
-  if (!data.ok) {
-    const hint =
-      data.kind === ":query/unknown-attribute" && asOf
-        ? "this attribute may not exist at that t yet — the as-of dropdown labels what each t added; try now or a later t"
-        : null;
-    showError(status, $("#q-result"), data, hint);
-    return;
+  try {
+    const data = await postJSON("/api/query" + (asOf ? "?as-of=" + asOf : ""), $("#q").value);
+    if (!data.ok) {
+      const hint =
+        data.kind === ":query/unknown-attribute" && asOf
+          ? "this attribute may not exist at that t yet — the as-of dropdown labels what each t added; try now or a later t"
+          : null;
+      showError(status, $("#q-result"), data, hint);
+      return;
+    }
+    status.innerHTML =
+      `${data.rows.length} row(s) in ${data.ms.toFixed(1)} ms — ` +
+      (data["as-of"] ? `as of t=${esc(data["as-of"])}` : `current t=${esc(data.t)}`);
+    table($("#q-result"), data.columns, data.rows);
+  } catch (err) {
+    showError(status, $("#q-result"), { kind: ":web/network-error", message: err.message });
   }
-  status.innerHTML =
-    `${data.rows.length} row(s) in ${data.ms.toFixed(1)} ms — ` +
-    (data["as-of"] ? `as of t=${data["as-of"]}` : `current t=${data.t}`);
-  table($("#q-result"), data.columns, data.rows);
 }
 
 async function applyTx() {
   const status = $("#tx-status");
   status.textContent = "applying…";
-  const data = await postJSON("/api/transact", $("#tx").value);
-  if (!data.ok) {
-    showError(status, $("#tx-result"), data);
-    return;
+  try {
+    const data = await postJSON("/api/transact", $("#tx").value);
+    if (!data.ok) {
+      showError(status, $("#tx-result"), data);
+      return;
+    }
+    status.innerHTML = `<span class="ok">transacted</span> — db now at t=${esc(data.t)}`;
+    $("#tx-result").innerHTML =
+      (data["tx-data"].length ? "<h3>tx-data</h3><pre>" + esc(data["tx-data"].join("\n")) + "</pre>" : "") +
+      (data.tempids.length ? "<h3>tempids</h3><pre>" + esc(data.tempids.join("\n")) + "</pre>" : "");
+    await refreshMeta();
+    showDatoms();
+  } catch (err) {
+    showError(status, $("#tx-result"), { kind: ":web/network-error", message: err.message });
   }
-  status.innerHTML = `<span class="ok">transacted</span> — db now at t=${data.t}`;
-  $("#tx-result").innerHTML =
-    (data["tx-data"].length ? "<h3>tx-data</h3><pre>" + esc(data["tx-data"].join("\n")) + "</pre>" : "") +
-    (data.tempids.length ? "<h3>tempids</h3><pre>" + esc(data.tempids.join("\n")) + "</pre>" : "");
-  await refreshMeta();
-  showDatoms();
 }
 
 async function showDatoms() {

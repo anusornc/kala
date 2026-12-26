@@ -1537,29 +1537,29 @@
                            (let [g (doto (ArrayList. 4) (.add row))
                                  p [gk g]]
                              (recur (inc i) (assoc! gm ck p) (conj! order p)))))))
-                   (persistent! order)))]
-    (let [group-pos (into {} (map-indexed (fn [pos sym] [sym pos]) (filter symbol? els)))
-          resolved-els (mapv (fn [el]
-                               (if (symbol? el)
-                                 {:kind :group :pos (group-pos el)}
-                                 (assoc el :kind :agg :idx (long (var->idx (:var el))))))
-                             els)]
-      (mapv (fn [[group-values ^ArrayList group-rows]]
-              (let [gc (.size group-rows)]
-                (mapv (fn [el]
-                        (case (:kind el)
-                          :group (nth group-values (:pos el))
-                          :agg (let [v-idx (long (:idx el))
-                                     vals-vec (loop [j 0, vs (transient [])]
-                                                (if (< j gc)
-                                                  (let [v (aget ^objects (.get group-rows j) (int v-idx))]
-                                                    (if (or (nil? v) (identical? v unbound))
-                                                      (recur (inc j) vs)
-                                                      (recur (inc j) (conj! vs v))))
-                                                  (persistent! vs)))]
-                                 (agg-apply el vals-vec))))
-                      resolved-els)))
-            groups))))
+                   (persistent! order)))
+        group-pos (into {} (map-indexed (fn [pos sym] [sym pos]) (filter symbol? els)))
+        resolved-els (mapv (fn [el]
+                             (if (symbol? el)
+                               {:kind :group :pos (group-pos el)}
+                               (assoc el :kind :agg :idx (long (var->idx (:var el))))))
+                           els)]
+    (mapv (fn [[group-values ^ArrayList group-rows]]
+            (let [gc (.size group-rows)]
+              (mapv (fn [el]
+                      (case (:kind el)
+                        :group (nth group-values (:pos el))
+                        :agg (let [v-idx (long (:idx el))
+                                   vals-vec (loop [j 0, vs (transient [])]
+                                              (if (< j gc)
+                                                (let [v (aget ^objects (.get group-rows j) (int v-idx))]
+                                                  (if (or (nil? v) (identical? v unbound))
+                                                    (recur (inc j) vs)
+                                                    (recur (inc j) (conj! vs v))))
+                                                (persistent! vs)))]
+                               (agg-apply el vals-vec))))
+                    resolved-els)))
+          groups)))
 
 (defn- project-pull [db els ^ArrayList solutions with-idxs var->idx]
   (let [plain-idxs (mapv var->idx (filter symbol? els))

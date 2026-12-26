@@ -182,15 +182,19 @@
                                              "/index.html" ["index.html" "text/html; charset=utf-8"]
                                              "/app.js" ["app.js" "application/javascript; charset=utf-8"]
                                              "/styles.css" ["styles.css" "text/css; charset=utf-8"]}))
-      (doseq [[path f] (partition 2
-                                  ["/api/query" api-query
-                                   "/api/transact" api-transact
-                                   "/api/datoms" api-datoms
-                                   "/api/history" api-history
-                                   "/api/meta" api-meta
-                                   "/api/reopen" api-reopen])]
-        (.createContext server path (httpd/handler f state {:fallback-kind :web/bad-input})))
-      (.setExecutor server (Executors/newCachedThreadPool))
-      (.start server)
+      (doseq [[path f methods] [["/api/query" api-query #{"POST"}]
+                                ["/api/transact" api-transact #{"POST"}]
+                                ["/api/datoms" api-datoms #{"GET"}]
+                                ["/api/history" api-history #{"GET"}]
+                                ["/api/meta" api-meta #{"GET"}]
+                                ["/api/reopen" api-reopen #{"POST"}]]]
+        (.createContext server path
+                        (httpd/handler f state {:fallback-kind :web/bad-input
+                                                :methods methods})))
+      (let [pool (Executors/newFixedThreadPool 16)]
+        (.setExecutor server pool)
+        (.addShutdownHook (Runtime/getRuntime)
+                          (Thread. ^Runnable #(do (.stop server 0) (.shutdownNow pool))))
+        (.start server))
       (println "Kala web demo → http://127.0.0.1:" port)
       (println "storage dir:" dir))))

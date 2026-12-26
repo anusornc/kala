@@ -11,14 +11,17 @@
 
 set -uo pipefail
 
-PORT=${E2E_PORT:-8091}
+PORT=${E2E_PORT:-$((22000 + RANDOM % 10000))}
 BASE="http://127.0.0.1:$PORT"
 LOG=$(mktemp /tmp/kala-monitor-e2e-XXXXXX.log)
 STORE=$(mktemp -d /tmp/kala-monitor-e2e-store-XXXXXX)
+TSTORE=""
 
 pass=0
 fail=0
 SRV_PID=""
+TX_PID=""
+M2_PID=""
 
 expect_eq() { # name actual expected
   if [ "$2" = "$3" ]; then
@@ -47,8 +50,12 @@ code_of() { # <curl args...> -> http status
 }
 
 cleanup() {
-  if [ -n "$SRV_PID" ]; then kill "$SRV_PID" 2>/dev/null; fi
-  rm -f "$LOG"
+  for p in "$SRV_PID" "$TX_PID" "$M2_PID"; do
+    if [ -n "$p" ]; then kill "$p" 2>/dev/null || true; fi
+  done
+  rm -f "$LOG" "$LOG.writer" "$LOG.tx" "$LOG.m2"
+  rm -rf "$STORE"
+  if [ -n "$TSTORE" ]; then rm -rf "$TSTORE"; fi
 }
 trap cleanup EXIT
 
@@ -181,7 +188,7 @@ fi
 # the next wire read come back as the error envelope (head still answers —
 # it is the listener's atom, not a wire read)
 
-TX2=8333
+TX2=$((32000 + RANDOM % 10000))
 TSTORE=$(mktemp -d /tmp/kala-monitor-e2e-tx-XXXXXX)
 printf '{:port %s :storage :file :path "%s"}\n' "$TX2" "$TSTORE" > "$TSTORE/config.edn"
 clojure -M:transactor "$TSTORE/config.edn" >"$LOG.tx" 2>&1 &
@@ -194,7 +201,7 @@ done
 if [ "$ready2" != "yes" ]; then
   fail=$((fail + 1)); echo "FAIL the standalone transactor did not start; log:"; cat "$LOG.tx"
 else
-  MPORT=8094
+  MPORT=$((42000 + RANDOM % 10000))
   clojure -M:monitor --attach "127.0.0.1:$TX2" --port "$MPORT" >"$LOG.m2" 2>&1 &
   M2_PID=$!
   ready3=""

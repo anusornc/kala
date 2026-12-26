@@ -36,12 +36,11 @@ async function loadHead() {
   else slider.value = state.asOf;
 }
 
-async function loadSessions() {
-  const body = await fetchJson("/api/sessions");
+function syncSessionOptions(sessions) {
   const sel = $("#session");
   const current = state.session;
   sel.innerHTML = '<option value="">all sessions</option>';
-  for (const s of body.sessions) {
+  for (const s of (sessions || [])) {
     const opt = document.createElement("option");
     opt.value = s.label;
     opt.textContent = `${s.label} (${s.turns})`;
@@ -50,14 +49,24 @@ async function loadSessions() {
   sel.value = current;
 }
 
+async function loadSessions() {
+  const body = await fetchJson("/api/sessions");
+  syncSessionOptions(body.sessions);
+}
+
 async function loadGraph() {
   const q = new URLSearchParams();
   if (state.session) q.set("session", state.session);
   if (state.asOf != null) q.set("as-of", String(state.asOf));
   if (state.window) q.set("window", state.window);
-  const body = await fetchJson("/api/graph" + (q.toString() ? "?" + q : ""));
-  state.payload = body;
-  render();
+  try {
+    const body = await fetchJson("/api/graph" + (q.toString() ? "?" + q : ""));
+    state.payload = body;
+    syncSessionOptions(body.sessions);
+    render();
+  } catch (err) {
+    $("#stat").innerHTML = `<span style="color:var(--fail)">${esc(err.kind || "")}</span> ${esc(err.message)}`;
+  }
 }
 
 async function pollTick() {
@@ -78,7 +87,8 @@ async function pollTick() {
 async function drillTurn(t) {
   state.pinned = true;
   try {
-    const body = await fetchJson(`/api/turn?t=${t}`);
+    const asOfQ = state.asOf != null ? `&as-of=${encodeURIComponent(state.asOf)}` : "";
+    const body = await fetchJson(`/api/turn?t=${encodeURIComponent(t)}${asOfQ}`);
     detailEl.innerHTML = GraphView.turnDetailHtml(state.vm, t, body.datoms);
   } catch (err) {
     detailEl.innerHTML = `<span class="bad">${esc(err.kind || "")}</span> ${esc(err.message)}`;
@@ -89,7 +99,8 @@ async function drillTurn(t) {
 async function drillEntity(id) {
   state.pinned = true;
   try {
-    const body = await fetchJson(`/api/entity?id=${id}`);
+    const asOfQ = state.asOf != null ? `&as-of=${encodeURIComponent(state.asOf)}` : "";
+    const body = await fetchJson(`/api/entity?id=${encodeURIComponent(id)}${asOfQ}`);
     detailEl.innerHTML = GraphView.entityDetailHtml(state.vm, id, body.trail);
   } catch (err) {
     detailEl.innerHTML = `<span class="bad">${esc(err.kind || "")}</span> ${esc(err.message)}`;
@@ -143,8 +154,8 @@ function render() {
   state.vm = GraphView.buildVm(state.payload);
   const nNodes = state.vm.turns.length + state.vm.entities.length;
   const scope = [
-    state.session ? "session " + state.session : "all sessions",
-    state.asOf != null ? "as-of t" + state.asOf : "head t" + state.vm.t,
+    state.session ? "session " + esc(state.session) : "all sessions",
+    state.asOf != null ? "as-of t" + esc(state.asOf) : "head t" + esc(state.vm.t),
   ].join(" · ");
   $("#stat").innerHTML =
     `<b>${nNodes}</b> nodes (turn ${state.vm.turns.length} · entity ${state.vm.entities.length})` +
@@ -224,6 +235,7 @@ setInterval(pollTick, 1000);
 (async function boot() {
   state.variant = currentVariant();
   document.getElementById("vlabel").textContent = state.variant.label;
+  document.title = "Kala · monitor · " + state.variant.label;
   try {
     await loadHead();
     await loadSessions();
@@ -233,5 +245,4 @@ setInterval(pollTick, 1000);
     $("#stat").innerHTML = `<span style="color:var(--fail)">${esc(err.kind || "")}</span> ${esc(err.message)}`;
     $("#posture").textContent = "no store drawn — the monitor shows nothing without a live transactor (ADR-0012)";
   }
-  showVariant(state.variant);
 })();

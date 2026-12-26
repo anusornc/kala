@@ -45,10 +45,10 @@ jobs:
       - name: Test matrix (peer + client x memory + file)
         run: clojure -M:test
 
-      - name: Lint (clj-kondo — errors block; warnings are visible noise until swept)
+      - name: Lint (clj-kondo — zero errors and zero warnings across all Clojure sources)
         run: |
           clojure -Sdeps '{:deps {clj-kondo/clj-kondo {:mvn/version "2026.10.20"}}}' \
-            -M -m clj-kondo.main --lint src test web --fail-level error
+            -M -m clj-kondo.main --lint src test web mcp e2e demo site/export.clj build.clj --fail-level warning
 
       - name: "Bench smoke (n=200) — gate: MATCH across 3 engines, both suites"
         run: |
@@ -102,5 +102,14 @@ jobs:
       - name: Project E2E — asserted demo walkthrough
         run: ./e2e.sh demo
 
-      - name: Release jar (bench deps must stay out)
-        run: clojure -T:build jar
+      - name: Project E2E — MCP stdio crash-recovery and session resume
+        run: ./e2e.sh mcp
+
+      - name: Project E2E — release jar & kala-mcp pom verification
+        run: ./e2e.sh release
+
+      - name: Standalone MCP uberjar build check
+        run: clojure -T:build mcp-uberjar
+
+      - name: Python client unit and live MCP tests
+        run: python3 -m unittest discover -s clients/python/tests -v

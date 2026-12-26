@@ -425,3 +425,17 @@
         (is (not-any? #(= "memory" (namespace %)) aevt-attrs))
         (is (not-any? #(and (not (:history? %)) (= :eavt (:index %)) (= [] (:components %)))
                       (filter #(= :datoms (:op %)) reads)))))))
+
+(deftest cap-counts-distinct-entities-not-datom-multiplicity
+  (let [conn (fresh-conn)]
+    (api/transact conn [[:db/add "a" :db/ident :item/tag]
+                        [:db/add "a" :db/valueType :db.type/string]
+                        [:db/add "a" :db/cardinality :db.cardinality/many]])
+    ;; 1 turn + 2 entities (3 nodes total), but 20 datoms across them
+    (api/transact conn (into []
+                             (for [e ["e1" "e2"]
+                                   i (range 10)]
+                               [:db/add e :item/tag (str "tag-" i)])))
+    (let [g (graph/graph (api/db conn) {:cap 5})]
+      (is (= 2 (count (:entities g))))
+      (is (pos? (count (:turns g)))))))

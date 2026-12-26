@@ -173,7 +173,7 @@
         touched-by (reduce (fn [acc d]
                              (if (and (eid/user-eid? (:e d))
                                       (not (contains? meta-entities (:e d))))
-                               (update acc (eid/eid->t (:tx d)) conj (:e d))
+                               (update acc (eid/eid->t (:tx d)) (fnil conj #{}) (:e d))
                                acc))
                            {}
                            history)

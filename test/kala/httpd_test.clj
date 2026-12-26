@@ -214,3 +214,52 @@
         (is (= :protocol/unauthorized (:kala/error (ex-data ex)))))
       (finally
         ((:stop! t))))))
+
+(deftest json-escaping-handles-control-chars-ratios-and-non-finite-floats
+  (is (= "{\"s\":\"a\\u001bb\\u0000\\b\\f\",\"r\":0.5,\"nan\":null,\"inf\":null}"
+         (httpd/jobj {:s "a\u001bb\u0000\b\f" :r 1/2 :nan Double/NaN :inf Double/POSITIVE_INFINITY}))))
+
+(deftest httpd-blocks-cross-origin-csrf-dns-rebinding-and-wrong-methods
+  (with-server {"/mut" (httpd/handler (fn [_ _ _] {:m {:done true}}) ::deps {:methods #{"POST"}})}
+    (fn [port]
+      (let [client (HttpClient/newHttpClient)
+            send! (fn [method headers]
+                    (let [b (.. HttpRequest newBuilder
+                                (uri (URI. (str "http://127.0.0.1:" port "/mut"))))]
+                      (doseq [[k v] headers]
+                        (.header b k v))
+                      (if (= method "POST")
+                        (.POST b (java.net.http.HttpRequest$BodyPublishers/ofString "[]"))
+                        (.GET b))
+                      (.send client (.build b) (HttpResponse$BodyHandlers/ofString))))]
+        (testing "wrong HTTP method returns 405"
+          (is (= 405 (.statusCode (send! "GET" [])))))
+        (testing "cross-origin Origin header returns 403"
+          (is (= 403 (.statusCode (send! "POST" [["Origin" "https://evil.example"]])))))
+        (testing "cross-site Sec-Fetch-Site header returns 403"
+          (is (= 403 (.statusCode (send! "POST" [["Sec-Fetch-Site" "cross-site"]])))))
+        (testing "same-origin loopback POST succeeds"
+          (is (= 200 (.statusCode (send! "POST" [["Origin" (str "http://127.0.0.1:" port)]
+                                                 ["Sec-Fetch-Site" "same-origin"]])))))))))
+
+(deftest monitor-cli-and-missing-param-validation
+  (testing "parse-args rejects --attach --seed, both --store and --attach, and bad --port"
+    (doseq [bad [["--attach" "127.0.0.1:4334" "--seed"]
+                 ["--store" "/tmp/x" "--attach" "127.0.0.1:4334"]
+                 ["--store" "/tmp/x" "--port" "abc"]
+                 ["--store" "/tmp/x" "--port" "0"]]]
+      (let [ex (try (#'monitor/parse-args bad) nil (catch clojure.lang.ExceptionInfo e e))]
+        (is (some? ex) (pr-str bad))
+        (is (= :monitor/bad-arg (:kala/error (ex-data ex))) (pr-str bad)))))
+  (testing "missing ?id or ?t returns 400 :monitor/bad-param instead of NPE"
+    (with-monitor-state
+      (fn [state]
+        (let [handlers (apply hash-map (monitor/endpoint-table state))]
+          (with-server handlers
+            (fn [port]
+              (let [r1 (get! port "/api/entity" "")
+                    r2 (get! port "/api/turn" "")]
+                (is (= 400 (:status r1)))
+                (is (str/includes? (:body r1) ":monitor/bad-param"))
+                (is (= 400 (:status r2)))
+                (is (str/includes? (:body r2) ":monitor/bad-param"))))))))))

@@ -13,7 +13,7 @@ pip install ./clients/python
 
 You also need one way to launch `kala-mcp`:
 - **Clojure CLI** (default): `clojure -M:mcp`
-- **Standalone jar** (`v0.6.0` from [GitHub Releases](https://github.com/anusornc/kala/releases/tag/v0.6.0)): pass `jar="/path/to/kala-mcp-0.6.0.jar"`
+- **Standalone jar** (`v0.6.0` from [GitHub Releases](https://github.com/anusornc/kala/releases/tag/v0.6.0)): pass `jar="/path/to/kala-mcp-0.6.0-standalone.jar"`
 - **Docker**: pass `docker_image="kala-mcp:0.6.0"` (after building from `docker/Dockerfile`)
 
 ## Quickstart
