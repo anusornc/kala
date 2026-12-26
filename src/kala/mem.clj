@@ -27,7 +27,8 @@
             [kala.api :as api]
             [kala.client :as client]
             [kala.core :as core]
-            [kala.memory :as memory])
+            [kala.memory :as memory]
+            [kala.wire :as wire])
   (:import [java.io BufferedReader InputStreamReader OutputStreamWriter
                     PrintWriter Writer]))
 
@@ -64,10 +65,14 @@
   does, against a live transactor."
   [{:keys [conn session]}]
   (let [c (client/connect conn)]
-    (memory/install c)
-    {:conn c
-     :session-id session
-     :session-eid (memory/session c {:id session})}))
+    (try
+      (memory/install c)
+      {:conn c
+       :session-id session
+       :session-eid (memory/session c {:id session})}
+      (catch Throwable t
+        (try (client/close c) (catch Throwable _))
+        (throw t)))))
 
 (defn- close-state!
   [state]
@@ -129,7 +134,7 @@
   "Write one EDN value as a single line. `out` may be a PrintWriter
   (serve mode) or Clojure's *out* (one-shot — an OutputStreamWriter)."
   [out value]
-  (let [s (str (pr-str value) \newline)]
+  (let [s (str (pr-str (wire/to-edn value)) \newline)]
     (.write ^Writer out s)
     (.flush ^Writer out)))
 
@@ -169,13 +174,18 @@
             args (or (:args first) (dissoc first :op :tool))]
         (when-not (string? op)
           (core/err :mem/bad-argument "serve map needs :op (tool name string)" {:got first}))
+        (when-not (map? args)
+          (core/err :mem/bad-argument "serve :args must be an EDN map" {:got args}))
         [op args])
 
       (or (symbol? first) (string? first) (keyword? first))
       ;; `tool` bare, or `tool {args}` — the sentinel distinguishes a
       ;; missing args form from an explicit {}
-      (let [args (edn/read {:eof ::eof} rdr)]
-        [(name first) (if (= ::eof args) {} args)])
+      (let [args (edn/read {:eof ::eof} rdr)
+            args (if (= ::eof args) {} args)]
+        (when-not (map? args)
+          (core/err :mem/bad-argument "serve args must be an EDN map" {:got args}))
+        [(name first) args])
 
       :else
       (core/err :mem/bad-argument

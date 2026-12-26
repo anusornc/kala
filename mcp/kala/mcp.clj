@@ -23,11 +23,14 @@
   (:gen-class)
   (:require [clojure.edn :as edn]
             [clojure.data.json :as json]
+            [clojure.java.io :as io]
             [kala.api :as api]
             [kala.client :as client]
             [kala.core :as core]
-            [kala.memory :as memory])
-  (:import [java.io StringReader PushbackReader]))
+            [kala.memory :as memory]
+            [kala.wire :as wire])
+  (:import [java.io StringReader PushbackReader]
+           [java.util Properties]))
 
 ;; ---- json-rpc -----------------------------------------------------------------
 
@@ -158,7 +161,13 @@
   (when (nil? scope) (bad-arg! "history" :scope "is required (:entity or :session)"))
   (when-not (string? scope) (bad-arg! "history" :scope "must be a string"))
   (let [d (db state)
-        eid (history-entity! d entity)]
+        pinned (if (some? as-of)
+                 (do
+                   (when-not (int? as-of)
+                     (bad-arg! "history" :as-of "must be an integer t"))
+                   (api/as-of d (long as-of)))
+                 d)
+        eid (history-entity! pinned entity)]
     (memory/history d
                     (memory/history-opts {:scope scope
                                           :entity eid
@@ -244,12 +253,21 @@
 (def ^:private known-versions #{"2024-11-05" "2025-03-26" "2025-06-18"})
 (def protocol-version "2025-06-18")
 
+(def ^:private server-version
+  (delay
+    (or (when-some [res (io/resource "META-INF/maven/io.github.anusornc/kala-mcp/pom.properties")]
+          (try
+            (with-open [in (io/input-stream res)]
+              (.getProperty (doto (Properties.) (.load in)) "version"))
+            (catch Exception _ nil)))
+        "0.6.0")))
+
 (defn- initialize-result
   [{:keys [protocolVersion] :as _params}]
   {:protocolVersion (or (when (contains? known-versions protocolVersion) protocolVersion)
                         protocol-version)
    :capabilities {:tools {}}
-   :serverInfo {:name "kala-mcp" :version "0.6.0"}})
+   :serverInfo {:name "kala-mcp" :version @server-version}})
 
 (defn handle
   "One JSON-RPC request map in, the reply map out — nil for notifications.
@@ -272,10 +290,10 @@
         (if-some [tool (get tool-table name)]
           (let [{:keys [isError content]}
               (try
-                {:content [{:type "text" :text (pr-str (tool state (or arguments {})))}]}
+                {:content [{:type "text" :text (pr-str (wire/to-edn (tool state (or arguments {}))))}]}
                 (catch clojure.lang.ExceptionInfo e
                   {:isError true
-                   :content [{:type "text" :text (pr-str (error-data e))}]})
+                   :content [{:type "text" :text (pr-str (wire/to-edn (error-data e)))}]})
                 ;; anything else — a bad scalar type, a slip in the server —
                 ;; is a tool failure, never a reason for the server to die
                 (catch Throwable t

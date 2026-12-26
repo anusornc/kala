@@ -3,5 +3,20 @@
 # Skips booting an MCP server per call (see docs/agent-ops.md).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+if [[ $# -ge 1 ]]; then
+  case "$1" in
+    -h|--help|help) ;;
+    *)
+      if [[ "$1" != /* ]]; then
+        CFG_DIR="$(dirname "$1")"
+        if [[ -d "$CFG_DIR" ]]; then
+          set -- "$(cd "$CFG_DIR" && pwd)/$(basename "$1")" "${@:2}"
+        else
+          set -- "$(pwd)/$1" "${@:2}"
+        fi
+      fi
+      ;;
+  esac
+fi
 cd "$ROOT"
 exec clojure -M:mem "$@"

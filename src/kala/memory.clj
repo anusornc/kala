@@ -39,12 +39,16 @@
 (def ^:private spine-idents (mapv :db/ident spine))
 
 (def ^:private reserved-write-attrs
-  "Session attribution is the layer's to write. A user op that named these
-  could re-attribute or forge turns within its own transaction (same-tx
-  cardinality-one writes are last-write-wins), so record refuses them —
-  including their reverse-ref spellings. :memory/source stays open: citing
-  a turn is the whole point of the citation path."
-  #{:memory/session :memory/_session :memory.session/id :memory.session/_id})
+  "Session attribution and executable transaction functions are outside the
+  data-only memory write boundary. record refuses them — including reverse-ref
+  spellings and their numeric entity ids."
+  #{:memory/session :memory/_session :memory.session/id :memory.session/_id
+    :db/fn :db/_fn})
+
+(def ^:private reserved-attr-base-idents
+  [:memory/session :memory.session/id :db/fn])
+
+(def ^:private spine-ident-set (set spine-idents))
 
 (def ^:private data-only-op-heads
   "The agent write surface is data-only: adds, retracts, compare-and-swap.
@@ -141,64 +145,109 @@
               ":memory/source cites a turn's tx entity id (the :tx value from record), or \"datomic.tx\" for the current turn"
               {:value v})))
 
+(defn- write-guard-context [db]
+  {:db db
+   :reserved-aids (into #{} (keep #(api/entid db %)) reserved-attr-base-idents)
+   :source-aid (api/entid db :memory/source)
+   :ident-aid (api/entid db :db/ident)
+   :spine-eids (into #{} (keep #(api/entid db %)) spine-idents)})
+
+(defn- reserved-attr? [{:keys [reserved-aids]} a]
+  (or (contains? reserved-write-attrs a)
+      (contains? reserved-aids a)))
+
+(defn- source-attr? [{:keys [source-aid]} a]
+  (or (= a :memory/source) (and source-aid (= a source-aid))))
+
+(defn- ident-attr? [{:keys [ident-aid]} a]
+  (or (= a :db/ident) (and ident-aid (= a ident-aid))))
+
+(defn- check-spine-ident-touch! [{:keys [spine-eids]} e v]
+  (when (or (contains? spine-eids e)
+            (contains? spine-ident-set e)
+            (contains? spine-ident-set v))
+    (core/err :memory/reserved-attr
+              "The memory spine attributes cannot be modified or retracted through record"
+              {:attr :db/ident :entity e :value v})))
+
+(defn- check-source-values! [db v]
+  (if (and (coll? v) (not (map? v)))
+    (if (empty? v)
+      (core/err :memory/bad-source
+                ":memory/source collection must not be empty"
+                {:value v})
+      (run! #(check-source-value! db %) v))
+    (check-source-value! db v)))
+
 (defn- check-value!
-  "Walk a map form's values: component children are entity maps too."
-  [db v]
+  "Walk a map form's values: component children are entity maps too (including
+  inside vectors, lists, and sets)."
+  [ctx v]
   (cond
-    (map? v) (check-entity-map! db v)
-    (sequential? v) (run! #(check-value! db %) v)
+    (map? v) (check-entity-map! ctx v)
+    (coll? v) (run! #(check-value! ctx %) v)
     :else nil))
 
 (defn- check-entity-map!
-  [db m]
-  (doseq [[k v] m]
-    (cond
-      (reserved-write-attrs k)
-      (core/err :memory/reserved-attr
-                "Session attribution is written by kala.memory, not by transaction data"
-                {:attr k})
-      (= k :memory/source) (check-source-value! db v)
-      :else (check-value! db v))))
+  [{:keys [db] :as ctx} m]
+  (let [e (:db/id m)]
+    (doseq [[k v] m]
+      (cond
+        (reserved-attr? ctx k)
+        (core/err :memory/reserved-attr
+                  "Session attribution and :db/fn cannot be written through record"
+                  {:attr k})
+        (ident-attr? ctx k) (check-spine-ident-touch! ctx e v)
+        (source-attr? ctx k) (check-source-values! db v)
+        :else (check-value! ctx v)))))
 
 (defn- check-op!
   "One op vector. Data-only is an allowlist, not a case list: an op whose
   head record does not name is refused outright, whatever it is — the
   transactor grows op kinds, and a refusal must not depend on remembering
   to enumerate the dangerous ones. For the allowed heads, the attribute
-  slot is the only place an op names an attribute."
-  [db op]
+  slot is checked against both keywords and numeric attribute entity ids."
+  [{:keys [db] :as ctx} op]
   (let [[head & args] op]
     (cond
-      (not (keyword? head)) nil                       ; not an op shape — the transactor rejects it
+      (not (keyword? head)) nil
       (not (data-only-op-heads head))
       (core/err :memory/data-only
                 "record takes data-only writes: :db/add, :db/retract, :db.fn/cas"
                 {:op head})
       :else
-      (let [attr (nth args 1 nil)
+      (let [e (nth args 0 nil)
+            attr (nth args 1 nil)
             val (nth args 2 nil)]
         (cond
-          (reserved-write-attrs attr)
+          (reserved-attr? ctx attr)
           (core/err :memory/reserved-attr
-                    "Session attribution is written by kala.memory, not by transaction data"
+                    "Session attribution and :db/fn cannot be written through record"
                     {:attr attr})
-          (= attr :memory/source)
-          (check-source-value! db val))))))
+          (ident-attr? ctx attr)
+          (do
+            (check-spine-ident-touch! ctx e val)
+            (when (= head :db.fn/cas)
+              (check-spine-ident-touch! ctx e (nth args 3 nil))))
+          (source-attr? ctx attr)
+          (do
+            (check-source-value! db val)
+            (when (= head :db.fn/cas)
+              (when-some [nv (nth args 3 nil)]
+                (check-source-value! db nv)))))))))
 
 (defn- check-user-ops!
   "Refuse reserved attributes anywhere in user transaction data — op
-  vectors, entity maps, and the nested component maps an entity map
-  carries — and validate citation coordinates. The layer's attribution
-  must survive the agent's own ops in the same transaction, and same-tx
-  cardinality-one writes are last-write-wins, so the check walks the
-  data rather than trusting ordering."
+  vectors, entity maps, and nested component maps (including in sets) — and
+  validate citation coordinates."
   [db tx-data]
-  (run! (fn [op]
-          (cond
-            (map? op) (check-entity-map! db op)
-            (vector? op) (check-op! db op)
-            :else nil))
-        tx-data))
+  (let [ctx (write-guard-context db)]
+    (run! (fn [op]
+            (cond
+              (map? op) (check-entity-map! ctx op)
+              (vector? op) (check-op! ctx op)
+              :else nil))
+          tx-data)))
 
 (defn- require-session!
   [db session]
@@ -254,7 +303,10 @@
 ;; kinds differ per surface); the mapping lives here.
 
 (defn- as-long [v]
-  (when (some? v) (long v)))
+  (when (some? v)
+    (if (int? v)
+      (long v)
+      (core/err :memory/bad-option "Expected an integer option" {:value v}))))
 
 (defn context-opts
   [{:keys [as-of cap corrections with-t min-t]}]
@@ -291,7 +343,7 @@
   to memory/history's :session opt."
   [{:keys [scope entity session-id attrs from-t to-t as-of limit]}]
   (cond-> {:scope (scope-keyword scope)}
-    entity (assoc :entity (as-long entity))
+    (some? entity) (assoc :entity (if (int? entity) (long entity) entity))
     session-id (assoc :session session-id)
     attrs (assoc :attrs attrs)
     from-t (assoc :from-t (as-long from-t))
@@ -417,6 +469,10 @@
         limit (opt-int! :limit limit default-limit max-limit)
         _ (opt-t! :from-t from-t)
         _ (opt-t! :to-t to-t)
+        as-of-t (when (some? as-of)
+                  (if (and (int? as-of) (eid/tx-eid? as-of))
+                    (eid/eid->t as-of)
+                    as-of))
         entries (->> (case scope
                        :entity
                        (let [eid (cond
@@ -447,7 +503,7 @@
                                  {:scope scope}))
                      (map norm-datom)
                      (filter (fn [{:keys [t]}]
-                               (and (or (nil? as-of) (<= t as-of))
+                               (and (or (nil? as-of-t) (<= t as-of-t))
                                     (or (nil? from-t) (>= t from-t))
                                     (or (nil? to-t) (<= t to-t)))))
                      (filter (fn [{:keys [a]}]
@@ -563,8 +619,11 @@
 
 (defn- render-value
   [ref-attrs ident-map a v]
-  (if (and (contains? ref-attrs a) (contains? ident-map v))
-    (get ident-map v)
+  (if (contains? ref-attrs a)
+    (cond
+      (set? v) (into #{} (map #(get ident-map % %)) v)
+      (contains? ident-map v) (get ident-map v)
+      :else v)
     v))
 
 (defn- correction-entries
@@ -622,7 +681,7 @@
                                      :until until
                                      :now (render-value ref-attrs ident-map a now)}))
                                 retracts))))))
-           (sort-by (juxt :entity :attr))
+           (sort-by (juxt (comp str :entity) :attr :until))
            vec))))
 
 (defn context
@@ -649,16 +708,18 @@
         all (api/datoms db :eavt [])
         t (head-t all)
         {:keys [ident-map ref-attrs many-attrs]} (derive-schema-from-datoms all)
-        content (->> all
-                     (remove (fn [d] (reserved-attr-ns? (:a d))))
-                     (remove (fn [d] (eid/tx-eid? (:e d))))
+        all-content (->> all
+                         (remove (fn [d] (reserved-attr-ns? (:a d))))
+                         (remove (fn [d] (eid/tx-eid? (:e d))))
+                         vec)
+        content (->> all-content
                      (filter (fn [d] (>= (eid/eid->t (:tx d)) min-t)))
                      (sort-by (fn [d] (- (eid/eid->t (:tx d)))))
                      vec)
         shown (vec (take cap content))
         dropped (- (count content) (count shown))
         shown-entities (vec (distinct (map :e shown)))
-        current-datoms content]
+        current-datoms all-content]
     (cond-> {:as-of t
              :truncated (if (pos? dropped)
                           {:capped? true :shown (count shown) :dropped dropped :cap cap

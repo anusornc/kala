@@ -247,4 +247,13 @@
         (is (= :memory/bad-option (:kala/error (read-edn reply)))))
       (let [reply (call! state "history" {:scope ":session" :session-id "kala-main-test"})]
         (is (nil? (-> reply :result :isError)))
-        (is (pos? (count (:result (read-edn reply)))))))))
+        (is (pos? (count (:result (read-edn reply)))))))
+    (testing "history resolves retracted ident keywords against :as-of db instead of head"
+      (let [r1 (read-edn (call! state "record"
+                                {:tx-data "[{:db/id \"old\" :db/ident :proj/ephemeral :proj/deploy-command \"v1\"}]"}))
+            t1 (:t r1)
+            _ (call! state "record"
+                     {:tx-data "[[:db/retract :proj/ephemeral :db/ident :proj/ephemeral]]"})
+            reply (call! state "history" {:scope ":entity" :entity ":proj/ephemeral" :as-of t1})]
+        (is (nil? (-> reply :result :isError)))
+        (is (some #(= :proj/deploy-command (:a %)) (:result (read-edn reply))))))))

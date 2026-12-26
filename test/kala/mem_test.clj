@@ -96,14 +96,20 @@
                                                 {:scope "session" :session-id "mem-test"})]
             (is (seq result))
             (is (some #(= :note/text (:a %)) result))))
-        (testing "history by entity scope accepts the keyword spelling too"
+        (testing "history by entity scope accepts both numeric eid and ident keyword"
           (let [{:keys [result]} (mem/call-tool state "history"
                                                 {:scope :entity :entity eid})]
             (is (some #(= :note/text (:a %)) result))))
         (testing "turns lists the session's turn listing"
           (let [{:keys [turns]} (mem/call-tool state "turns" {})]
             (is (= 1 (count turns)))
-            (is (= 1 (second (first turns))))))))))
+            (is (= 1 (second (first turns))))))
+        (testing "history by entity scope resolves ident keyword without ClassCastException"
+          (mem/call-tool state "record"
+                         {:tx-data [{:db/id "r" :db/ident :proj/runbook :note/text "v1"}]})
+          (let [{:keys [result]} (mem/call-tool state "history"
+                                                {:scope :entity :entity :proj/runbook})]
+            (is (some #(= :note/text (:a %)) result))))))))
 
 (deftest serve-line-parser
   (is (= ["context" {:with-t true}]
@@ -112,7 +118,11 @@
          (#'mem/parse-serve-line "{:op \"record\" :args {:tx-data [[:db/add 1 :a 2]]}}")))
   (is (= ["turns" {}]
          (#'mem/parse-serve-line "turns")))
-  (is (nil? (#'mem/parse-serve-line ""))))
+  (is (nil? (#'mem/parse-serve-line "")))
+  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"EDN map"
+                        (#'mem/parse-serve-line "context 123")))
+  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"EDN map"
+                        (#'mem/parse-serve-line "{:op \"context\" :args [1]}"))))
 
 (deftest serve-stdin-loop
   (with-mem-state

@@ -465,13 +465,12 @@
       (is (= [[:proj/kala :proj/deploy-command "v2"]
               [:proj/kala :proj/alias "a2"]]
              (:current (memory/context db {:min-t t3})))))
-    (testing "corrections stay the full trail of the shown entities, even where :min-t hid facts"
+    (testing "corrections stay the full trail of the shown entities, with true current :now even where :min-t hid facts"
       (is (= [{:entity :proj/kala :attr :proj/alias
-               :was "a1" :asserted t3 :until t5 :now nil}
+               :was "a1" :asserted t3 :until t5 :now #{"a2"}}
               {:entity :proj/kala :attr :proj/deploy-command
                :was "v1" :asserted t1 :until t4 :now "v2"}]
-             (:corrections (memory/context db {:min-t t4}))))
-      "the alias trail survives: :proj/kala is shown, its trail is the whole trail")
+             (:corrections (memory/context db {:min-t t4})))))
     (testing "min-t composes with the cap and with-t"
       (is (= [[:proj/kala :proj/deploy-command "v2" t4]]
              (:current (memory/context db {:min-t t3 :cap 1 :with-t true})))))
@@ -515,6 +514,74 @@
     (testing "retraction citations validate too"
       (assert-error :memory/bad-source
         (memory/record conn s [[:db/retract "q" :memory/source 7]])))
-    (testing "map-form citations validate too"
+    (testing "map-form citations validate too, including cardinality-many collections"
       (assert-error :memory/bad-source
-        (memory/record conn s [{:db/id "q" :memory/source (:t r1)}])))))
+        (memory/record conn s [{:db/id "q" :memory/source (:t r1)}]))
+      (let [r2 (memory/record conn s [[:db/add "p2" :proj/name "v2"]])
+            r3 (memory/record conn s [{:db/id "synth" :proj/name "both"
+                                       :memory/source [good-tx (:tx r2)]}])
+            synth-eid (get (:tempids r3) "synth")]
+        (is (= #{good-tx (:tx r2)}
+               (set (:memory/source (api/pull (api/db conn) [:memory/source] synth-eid)))))))))
+
+(deftest record-write-boundary-blocks-all-bypasses
+  (let [conn (ready-conn)
+        _ (api/transact conn [{:db/ident :proj/child
+                               :db/valueType :db.type/ref
+                               :db/cardinality :db.cardinality/many
+                               :db/isComponent true}])
+        s1 (memory/session conn {:id "s1"})
+        s2 (memory/session conn {:id "s2"})
+        db (api/db conn)
+        sess-aid (api/entid db :memory/session)
+        sid-aid (api/entid db :memory.session/id)
+        fn-aid (api/entid db :db/fn)]
+    (testing ":db/fn cannot be written through record"
+      (assert-error :memory/reserved-attr
+                    (memory/record conn s1 [[:db/add "f" :db/fn "(fn [_] nil)"]]))
+      (assert-error :memory/reserved-attr
+                    (memory/record conn s1 [{:db/id "f" :db/fn "(fn [_] nil)"}])))
+    (testing "numeric attribute entity ids cannot bypass reserved write guards"
+      (assert-error :memory/reserved-attr
+                    (memory/record conn s1 [[:db/add "datomic.tx" sess-aid s2]]))
+      (assert-error :memory/reserved-attr
+                    (memory/record conn s1 [{:db/id "datomic.tx" sess-aid s2}]))
+      (assert-error :memory/reserved-attr
+                    (memory/record conn s1 [[:db/add "s" sid-aid "forged"]]))
+      (assert-error :memory/reserved-attr
+                    (memory/record conn s1 [[:db/add "f" fn-aid "(fn [_] nil)"]])))
+    (testing "set-wrapped nested component maps cannot bypass reserved write guards"
+      (assert-error :memory/reserved-attr
+                    (memory/record conn s1 [{:proj/child #{{:db/id "datomic.tx" :memory/session s2}}}])))
+    (testing "memory spine idents cannot be retracted or renamed through record"
+      (assert-error :memory/reserved-attr
+                    (memory/record conn s1 [[:db/retract :memory/session :db/ident :memory/session]]))
+      (assert-error :memory/reserved-attr
+                    (memory/record conn s1 [[:db/retract sess-aid :db/ident :memory/session]]))
+      (assert-error :memory/reserved-attr
+                    (memory/record conn s1 [[:db/add sess-aid :db/ident :evil/session]])))))
+
+(deftest context-handles-mixed-named-and-unnamed-corrections-and-ref-many-sets
+  (let [conn (fresh-conn)]
+    (install-proj-vocab! conn)
+    (api/transact conn [{:db/ident :proj/tag
+                         :db/valueType :db.type/ref
+                         :db/cardinality :db.cardinality/many}
+                        {:db/ident :tag/a}
+                        {:db/ident :tag/b}])
+    (memory/install conn)
+    (let [s (memory/session conn {:id "mixed"})
+          r1 (memory/record conn s [[:db/add :proj/kala :proj/deploy-command "v1"]
+                                    [:db/add :proj/kala :proj/tag :tag/a]
+                                    [:db/add :proj/kala :proj/tag :tag/b]
+                                    [:db/add "unnamed" :proj/deploy-command "u1"]])
+          u (get (:tempids r1) "unnamed")]
+      (memory/record conn s [[:db/add :proj/kala :proj/deploy-command "v2"]
+                             [:db/retract :proj/kala :proj/tag :tag/a]
+                             [:db/add u :proj/deploy-command "u2"]])
+      (let [doc (memory/context (api/db conn) {})
+            by-ea (into {} (map (fn [c] [[(:entity c) (:attr c)] c])) (:corrections doc))]
+        (is (= 3 (count (:corrections doc))))
+        (is (= "v2" (:now (get by-ea [:proj/kala :proj/deploy-command]))))
+        (is (= "u2" (:now (get by-ea [u :proj/deploy-command]))))
+        (is (= #{:tag/b} (:now (get by-ea [:proj/kala :proj/tag]))))))))
