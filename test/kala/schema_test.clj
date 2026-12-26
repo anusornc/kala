@@ -618,3 +618,85 @@
     (testing "the registry survives reopen (replay re-derives in phase order)"
       (is (pos? (api/entid (api/db conn) :task/priority)))
       (is (pos? (api/entid (api/db conn) :task/tag))))))
+
+(deftest tx-engine-invariants-and-edge-cases
+  (let [conn (fresh-conn)]
+    (install-email-schema! conn)
+    (define! conn "fr" :t/friend :db.type/ref)
+    (define! conn "frs" :t/friends :db.type/ref {:cardinality :db.cardinality/many})
+    (let [{:keys [tempids]} (api/transact conn [{:db/id "a" :t/email "a@x.io" :t/name "Alice"}
+                                                {:db/id "b" :t/email "b@x.io" :t/name "Bob"}])
+          alice (get tempids "a")
+          bob (get tempids "b")]
+      (testing "invalid values in entity or ref slots raise :transact/bad-entity instead of minting"
+        (doseq [bad [nil false 3.14 {}]]
+          (assert-error :transact/bad-entity (api/transact conn [[:db/add bad :t/name "X"]]))
+          (assert-error :transact/bad-entity (api/transact conn [[:db/add bob :t/friend bad]]))))
+      (testing "lookup refs resolve in ref values, map-form many-refs, cas, and retractEntity"
+        (api/transact conn [[:db/add bob :t/friend [:t/email "a@x.io"]]
+                            {:db/id bob :t/friends [:t/email "a@x.io"]}])
+        (is (= [alice] (mapv :v (api/datoms (api/db conn) :eavt [bob :t/friend]))))
+        (is (= [alice] (mapv :v (api/datoms (api/db conn) :eavt [bob :t/friends]))))
+        (api/transact conn [[:db.fn/cas [:t/email "b@x.io"] :t/name "Bob" "Bobby"]])
+        (is (= ["Bobby"] (mapv :v (api/datoms (api/db conn) :eavt [bob :t/name]))))
+        (api/transact conn [{:db/id "c" :t/email "c@x.io" :t/name "Carol"}])
+        (api/transact conn [[:db.fn/retractEntity [:t/email "c@x.io"]]])
+        (is (empty? (api/q '[:find ?e :where [?e :t/email "c@x.io"]] (api/db conn)))))
+      (testing "order-independent upserts in data maps and schema maps"
+        (api/transact conn [{:t/name "Alice 2" :t/email "a@x.io"}])
+        (is (= ["Alice 2"] (mapv :v (api/datoms (api/db conn) :eavt [alice :t/name]))))
+        (assert-error :transact/schema-conflict
+                      (api/transact conn [{:db/valueType :db.type/long :db/ident :t/name}])))
+      (testing ":db/doc on data maps never bypasses uniqueness"
+        (assert-error :transact/unique-conflict
+                      (api/transact conn [{:db/doc "note" :db/id bob :t/email "a@x.io"}])))
+      (testing "two new tempids claiming the same new unique-identity value conflict"
+        (assert-error :transact/conflicting-upserts
+                      (api/transact conn [[:db/add "x1" :t/email "brand-new@x.io"]
+                                          [:db/add "x2" :t/email "brand-new@x.io"]])))
+      (testing "direct valueType mutation and non-ref isComponent are rejected"
+        (assert-error :transact/schema-conflict
+                      (api/transact conn [[:db/add :t/name :db/valueType :db.type/long]]))
+        (assert-error :transact/schema-conflict
+                      (api/transact conn [{:db/ident :t/badcomp
+                                           :db/valueType :db.type/string
+                                           :db/cardinality :db.cardinality/one
+                                           :db/isComponent true}])))
+      (testing "schema cardinality alteration takes effect immediately in live registry"
+        (define! conn "tg" :t/tag :db.type/string)
+        (api/transact conn [[:db/add :t/tag :db/cardinality :db.cardinality/many]])
+        (api/transact conn [[:db/add alice :t/tag "one"]
+                            [:db/add alice :t/tag "two"]])
+        (is (= #{"one" "two"} (set (mapv :v (api/datoms (api/db conn) :eavt [alice :t/tag]))))))
+      (testing "bootstrap entities cannot be retracted"
+        (assert-error :transact/bad-entity
+                      (api/transact conn [[:db.fn/retractEntity :db/txInstant]]))
+        (assert-error :transact/bad-entity
+                      (api/transact conn [[:db/retract :db/txInstant :db/ident :db/txInstant]])))
+      (testing "same-tx retract-and-redefine by keyword keeps the new entity registered"
+        (define! conn "rd" :t/redef :db.type/string)
+        (let [old-eid (api/entid (api/db conn) :t/redef)
+              {:keys [tempids]} (api/transact conn [[:db/retract :t/redef :db/ident :t/redef]
+                                                    {:db/id "new-rd"
+                                                     :db/ident :t/redef
+                                                     :db/valueType :db.type/string
+                                                     :db/cardinality :db.cardinality/one}])
+              new-eid (get tempids "new-rd")]
+          (is (not= old-eid new-eid))
+          (is (= new-eid (api/entid (api/db conn) :t/redef)))))
+      (testing "CAS resolves keyword idents for ref :old and retracts on :new nil"
+        (api/transact conn [[:db/add "e1" :db/ident :enum/one]
+                            [:db/add "e2" :db/ident :enum/two]])
+        (api/transact conn [[:db.fn/cas alice :t/friend nil :enum/one]])
+        (api/transact conn [[:db.fn/cas alice :t/friend :enum/one :enum/two]])
+        (is (= [(api/entid (api/db conn) :enum/two)]
+               (mapv :v (api/datoms (api/db conn) :eavt [alice :t/friend]))))
+        (api/transact conn [[:db.fn/cas alice :t/friend :enum/two nil]])
+        (is (empty? (api/datoms (api/db conn) :eavt [alice :t/friend]))))
+      (testing "tx-fn returning a sequence of entity maps expands cleanly"
+        (install-tx-fn! conn :t/emit-maps
+                        "(fn [_] [{:t/name \"M1\"} {:t/name \"M2\"}])")
+        (api/transact conn [[:t/emit-maps]])
+        (is (= #{"M1" "M2"}
+               (set (map first (api/q '[:find ?n :where [_ :t/name ?n] [(starts-with? ?n "M")]]
+                                      (api/db conn))))))))))

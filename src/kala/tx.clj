@@ -21,7 +21,18 @@
   with the registry re-derived between the phases, so fresh vocabulary is
   usable in the transaction that defines it."
   #{:db/ident :db/valueType :db/cardinality :db/unique
-    :db/isComponent :db/doc :db/fn})
+    :db/isComponent :db/fn})
+
+(def ^:private schema-registry-attrs
+  #{:db/ident :db/valueType :db/cardinality :db/unique :db/isComponent})
+
+(deftype ^:private InternalTempid [])
+
+(defn- tempid? [x]
+  (or (string? x) (instance? InternalTempid x)))
+
+(defn- lookup-ref-form? [x]
+  (and (vector? x) (= 2 (count x)) (keyword? (first x))))
 
 (def ^:private retract-entity-ops #{:db.fn/retractEntity :db/retractEntity})
 
@@ -69,7 +80,7 @@
   (mapv (fn [x] [eid k x]) v))
 
 (defn- parse-entity-map [db m]
-  (let [eid (or (:db/id m) (Object.))]
+  (let [eid (or (:db/id m) (->InternalTempid))]
     (loop [[[k v] & more] (seq (dissoc m :db/id))
            adds []
            child-ops []]
@@ -88,8 +99,11 @@
             (let [[child cops] (nest! v)]
               (recur more (conj adds [eid k child]) (into child-ops cops)))
 
+            (and ref? (lookup-ref-form? v))
+            (recur more (conj adds [eid k v]) child-ops)
+
             (and ref? (coll? v))
-            (if (every? map? v)
+            (if (and (seq v) (every? map? v))
               (let [parsed (mapv nest! v)]
                 (recur more
                        (into adds (map (fn [[child _]] [eid k child]) parsed))
@@ -125,32 +139,35 @@
                       "Operations must be [:db/add e a v], [:db/retract e a v], [:db.fn/retractEntity e], [:db.fn/cas e a old new], or a transaction-function call"
                       {:op op}))))
 
+(declare resolve-lookup-ref)
+
 (defn- resolve-static-e [db x]
   (cond
+    (vector? x) (second (resolve-lookup-ref db x {:e x}))
     (int? x) (if (pos? x)
                x
                (core/err :transact/bad-entity "Entity id must be positive" {:e x}))
     (keyword? x) (or (core/entid db x)
                      (core/err :transact/unknown-ident "No entity with ident" {:ident x}))
     :else (core/err :transact/bad-entity
-                    "Entity must be a positive id, tempid string, or ident" {:e x})))
+                    "Entity must be a positive id, tempid string, lookup ref, or ident" {:e x})))
 
 (defn- resolve-v [db kind attr x ensure-temp]
   (if (not= :db.type/ref (:value-type attr))
-    [db x]
+    [db (if (instance? java.math.BigInteger x) (bigint x) x)]
     (cond
-      (string? x) (if (= :db/add kind)
-                    (let [[db' e] (ensure-temp db x)]
-                      [db' e])
+      (tempid? x) (if (= :db/add kind)
+                    (ensure-temp db x)
                     (core/err :transact/bad-entity "Cannot retract using a tempid" {:v x}))
+      (vector? x) (resolve-lookup-ref db x {:v x})
       (keyword? x) [db (or (core/entid db x)
                            (core/err :transact/unknown-ident "No entity with ident" {:ident x}))]
       (int? x) (if (pos? x)
                  [db x]
                  (core/err :transact/bad-entity "Entity id must be positive" {:v x}))
-      :else (if (= :db/add kind)
-              (ensure-temp db x)
-              (core/err :transact/bad-entity "Cannot retract using a tempid" {:v x})))))
+      :else (core/err :transact/bad-entity
+                      "Ref value must be a positive entity id, ident, lookup ref, or tempid"
+                      {:v x}))))
 
 ;; Public for kala.time-travel: replay maintains the indexes through this
 ;; one primitive so a rebuilt db is exactly the transacted db.
@@ -211,6 +228,8 @@
 ;; Datomic semantics: retracts every datom of the entity, every incoming
 ;; reference to it, and recurses through component children.
 (defn- retract-entity [db tx e]
+  (when (eid/bootstrap-eid? e)
+    (core/err :transact/bad-entity "Cannot retract a bootstrap schema entity" {:e e}))
   (let [ref-ids (schema-attr-ids db (fn [a] (= :db.type/ref (:value-type a))))
         component-ids (schema-attr-ids db :component?)]
     (loop [db db
@@ -316,84 +335,87 @@
                         :else nil))))
         tx-data))
 
-(defn- resolve-e [db kind e unique-holder unique {:keys [temps ensure-temp upsert-claimants registering? retracted-holders upserted-idents]} op]
+(defn- resolve-e [db kind e unique-holder unique {:keys [temps ensure-temp upsert-claimants retracted-holders upserted-idents]} op]
   (cond
     (vector? e) (resolve-lookup-ref db e op)
-    (or (string? e) (and (not (int? e)) (not (keyword? e))))
-    ;; user tempid (string) or internal opaque tempid from map form.
-    (if (or (= :db/retract kind) registering?)
-      (cond
-        (= :db/retract kind)
-        (core/err :transact/bad-entity "Cannot retract using a tempid" {:op op})
-        ;; A registration tempid resolves to the entity already holding
-        ;; the ident (ADR-0009): re-running a schema transaction is a
-        ;; no-op and an ident keeps exactly one holder — minting instead
-        ;; made the registry order-dependent and split peer/client entid
-        ;; (the trial's duplicate idents, #53). The exception is the one
-        ;; ADR-0007 was written for: when this transaction retracts the
-        ;; ident from its holder ("retract here, define elsewhere"),
-        ;; upserting would hand the old entity's identity to the new
-        ;; registration, so the tempid still mints.
-        (and unique-holder
-             (= :db/ident (nth op 2 nil))
-             (not (contains? retracted-holders unique-holder)))
-        (do (vswap! upserted-idents conj (nth op 3 nil))
-            (vswap! temps assoc e unique-holder)
-            [db unique-holder])
-        :else (ensure-temp db e))
-      (let [allocated (get @temps e)]
+    (tempid? e)
+    (if (= :db/retract kind)
+      (core/err :transact/bad-entity "Cannot retract using a tempid" {:op op})
+      (let [ident-op? (= :db/ident (nth op 2 nil))
+            effective-holder (if (and ident-op? unique-holder (contains? retracted-holders unique-holder))
+                               nil
+                               unique-holder)
+            allocated (get @temps e)]
         (cond
-          (and unique-holder allocated (not= allocated unique-holder))
+          (and effective-holder allocated (not= allocated effective-holder))
           (if (= :db.unique/identity unique)
             (core/err :transact/conflicting-upserts
                       "Tempid already resolves to a different entity" {:op op})
             (core/err :transact/unique-conflict
                       "Tempid's entity already holds a different value for a unique attribute" {:op op}))
-          allocated [db allocated]
-          (and unique-holder (= :db.unique/value unique))
+
+          allocated
+          (do
+            (when (and ident-op? effective-holder)
+              (vswap! upserted-idents conj (nth op 3 nil)))
+            (when (and (= :db.unique/identity unique) (not effective-holder))
+              (when-not (contains? @upsert-claimants allocated)
+                (vswap! upsert-claimants assoc allocated e)))
+            [db allocated])
+
+          (and effective-holder (= :db.unique/value unique))
           (core/err :transact/unique-conflict
                     "Unique value already held by another entity" {:op op})
-          unique-holder (do (when-let [claimant (get @upsert-claimants unique-holder)]
-                              (when (not= claimant e)
-                                (core/err :transact/conflicting-upserts
-                                          "Two tempids upsert the same unique value" {:op op})))
-                            (vswap! upsert-claimants assoc unique-holder e)
-                            (vswap! temps assoc e unique-holder)
-                            [db unique-holder])
-          :else (ensure-temp db e))))
+
+          effective-holder
+          (do (when-let [claimant (get @upsert-claimants effective-holder)]
+                (when (not= claimant e)
+                  (core/err :transact/conflicting-upserts
+                            "Two tempids upsert the same unique value" {:op op})))
+              (when ident-op?
+                (vswap! upserted-idents conj (nth op 3 nil)))
+              (vswap! upsert-claimants assoc effective-holder e)
+              (vswap! temps assoc e effective-holder)
+              [db effective-holder])
+
+          :else
+          (let [[db' eid] (ensure-temp db e)]
+            (when (= :db.unique/identity unique)
+              (vswap! upsert-claimants assoc eid e))
+            [db' eid]))))
     :else
     (let [e' (resolve-static-e db e)]
       (when (and (= :db/add kind) unique-holder (not= e' unique-holder))
         (core/err :transact/unique-conflict
                   "Unique value already held by another entity" {:op op}))
-      [db e']
+      [db e'])))
 
-)))
-
-;; Compare-and-swap on a cardinality-one attribute: the write lands only if
-;; the current value matches :old (nil :old expects the attribute to be
-;; absent). Everything else about the write is an ordinary add — value-type
-;; validation and uniqueness included — so a failed CAS leaves the db
-;; untouched and a successful one flows through the same primitives.
 (defn- apply-cas [db {:keys [tx ensure-temp]} [_ e a old new :as op]]
   (let [attr (core/require-attr db a :transact/unknown-attribute)]
     (when (= :db.cardinality/many (:cardinality attr))
       (core/err :transact/bad-op "CAS requires a cardinality-one attribute" {:op op}))
     (let [e (resolve-static-e db e)
+          resolved-old (if (and (some? old) (= :db.type/ref (:value-type attr)))
+                         (second (resolve-v db :db/retract attr old ensure-temp))
+                         (if (instance? java.math.BigInteger old) (bigint old) old))
           current (some-> (current-datom-any-v db e (:id attr)) :v)
-          matches? (if (nil? old)
+          matches? (if (nil? resolved-old)
                      (nil? current)
-                     (and (some? current) (core/value-eq current old)))]
+                     (and (some? current) (core/value-eq current resolved-old)))]
       (if (not matches?)
         (core/err :transact/cas-failed "CAS failed — the current value does not match :old"
                   {:op op :old old :new new :actual current})
-        (let [[db v] (resolve-v db :db/add attr new ensure-temp)
-              _ (validate-value-type attr v op)
-              holder (when (:unique attr) (avet-holder db (:id attr) v))]
-          (when (and holder (not= holder e))
-            (core/err :transact/unique-conflict
-                      "Unique value already held by another entity" {:op op}))
-          (apply-add db tx attr e v))))))
+        (if (nil? new)
+          (if (some? current)
+            (apply-retract db tx attr e current)
+            [db []])
+          (let [[db v] (resolve-v db :db/add attr new ensure-temp)
+                _ (validate-value-type attr v op)
+                holder (when (:unique attr) (avet-holder db (:id attr) v))]
+            (when (and holder (not= holder e))
+              (core/err :transact/unique-conflict
+                        "Unique value already held by another entity" {:op op}))
+            (apply-add db tx attr e v)))))))
 
 ;; ---- transaction functions (ADR-0004) -----------------------------------------
 ;;
@@ -458,13 +480,18 @@
 
 (defn- fn-output->ops
   "A transaction function's return value as list-form ops spliced at the
-  call position: nil is a no-op, sequential values are the ops themselves,
-  a map is one entity-map expansion against the db as of the call position.
-  Anything else is a structural fn failure (:transact/bad-tx-fn)."
+  call position: nil is a no-op, sequential values expand any map elements
+  and keep vector ops, a map is one entity-map expansion against the db as
+  of the call position. Anything else is a structural fn failure
+  (:transact/bad-tx-fn)."
   [db out op source]
   (cond
     (nil? out) []
-    (sequential? out) (vec out)
+    (sequential? out) (into [] (mapcat (fn [x]
+                                         (if (map? x)
+                                           (second (parse-entity-map db x))
+                                           [x])))
+                            out)
     (map? out) (second (parse-entity-map db out))
     :else (core/err :transact/bad-tx-fn
                     "Transaction function must return nil, sequential tx-data, or an entity map"
@@ -516,6 +543,19 @@
             unique-holder (when (and unique (= :db/add kind))
                             (avet-holder db (:id attr) v))
             [db e] (resolve-e db kind e unique-holder unique txn op)
+            _ (when (and (= :db/retract kind) (eid/bootstrap-eid? e))
+                (core/err :transact/bad-entity
+                          "Cannot retract datoms of a bootstrap schema entity"
+                          {:e e :op op}))
+            _ (when (and (= :db/add kind) (= :db/valueType (:ident attr)))
+                (when-some [^Datom cur (current-datom-any-v db e (:id attr))]
+                  (when (not= (.v cur) v)
+                    (let [idents-by-eid (into {} (map (fn [[k eid]] [eid k])) (::core/idents db))]
+                      (core/err :transact/schema-conflict
+                                "Cannot change an attribute's value type"
+                                {:attribute (or (idents-by-eid e) e)
+                                 :was (or (idents-by-eid (.v cur)) (.v cur))
+                                 :now (or (idents-by-eid v) v)})))))
             [db' datoms] (if (= :db/add kind)
                            (apply-add db tx attr e v)
                            (apply-retract db tx attr e v))]
@@ -526,8 +566,9 @@
 ;; through core/attr-map — the registry's one constructor.
 (defn- register-new-entities [db datoms]
   (if-some [ident-aid (get (::core/idents db) :db/ident)]
-    (let [touched (into (sorted-set)
-                        (comp (filter (fn [^Datom d] (= ident-aid (.a d))))
+    (let [registry-aids (into #{} (keep #(get (::core/idents db) %)) schema-registry-attrs)
+          touched (into (sorted-set)
+                        (comp (filter (fn [^Datom d] (contains? registry-aids (.a d))))
                               (map (fn [^Datom d] (.e d))))
                         datoms)]
       (reduce (fn [db e]
@@ -554,7 +595,11 @@
                                           "Byte values cannot be unique" {:attribute ident}))
                             _ (when (and (:unique attr) (= :db.cardinality/many (:cardinality attr)))
                                 (core/err :transact/unique-not-supported
-                                          "Unique attributes must have cardinality one" {:attribute ident}))]
+                                          "Unique attributes must have cardinality one" {:attribute ident}))
+                            _ (when (and (:component? attr) (not= :db.type/ref (:value-type attr)))
+                                (core/err :transact/schema-conflict
+                                          "Component attributes must have value type :db.type/ref"
+                                          {:attribute ident :was (:value-type attr) :now :db/isComponent}))]
                         (-> db
                             (update ::core/idents assoc ident e)
                             (assoc-in [::core/schema-by-ident ident] attr)
@@ -707,6 +752,49 @@
                           (let [[db' ds] (apply-op db txn op)]
                             (recur db' (into acc ds) pending fuel txn))))
                       [db acc])))
+        pre-resolve-upserts! (fn [db0 ops0 {:keys [temps upsert-claimants retracted-holders upserted-idents]}]
+                               (doseq [op ops0
+                                       :when (and (vector? op) (= 4 (count op)) (= :db/add (nth op 0)))
+                                       :let [[_ e a v] op]
+                                       :when (tempid? e)
+                                       :let [attr (core/lookup-attr db0 a)]
+                                       :when (= :db.unique/identity (:unique attr))]
+                                 (let [resolved-v (cond
+                                                    (not= :db.type/ref (:value-type attr))
+                                                    (if (instance? java.math.BigInteger v) (bigint v) v)
+                                                    (keyword? v) (core/entid db0 v)
+                                                    (and (int? v) (pos? v)) v
+                                                    :else nil)
+                                       holder (when (some? resolved-v)
+                                                (avet-holder db0 (:id attr) resolved-v))
+                                       ident-op? (= :db/ident (:ident attr))]
+                                   (when (and holder (not (and ident-op? (contains? retracted-holders holder))))
+                                     (when-let [existing (get @temps e)]
+                                       (when (not= existing holder)
+                                         (core/err :transact/conflicting-upserts
+                                                   "Tempid already resolves to a different entity" {:op op})))
+                                     (when-let [claimant (get @upsert-claimants holder)]
+                                       (when (not= claimant e)
+                                         (core/err :transact/conflicting-upserts
+                                                   "Two tempids upsert the same unique value" {:op op})))
+                                     (when ident-op?
+                                       (vswap! upserted-idents conj resolved-v))
+                                     (vswap! temps assoc e holder)
+                                     (vswap! upsert-claimants assoc holder e)))))
+        pin-ident-retract (fn [el]
+                            (if (vector? el)
+                              (let [[head e a] el]
+                                (cond
+                                  (and (= head :db/retract) (= a :db/ident) (keyword? e))
+                                  (if-some [eid (core/entid db-before e)]
+                                    (assoc el 1 eid)
+                                    el)
+                                  (and (contains? retract-entity-ops head) (keyword? e))
+                                  (if-some [eid (core/entid db-before e)]
+                                    (assoc el 1 eid)
+                                    el)
+                                  :else el))
+                              el))
         schema-element? (fn [x]
                           (boolean
                            (or (and (vector? x)
@@ -716,24 +804,26 @@
                                (and (map? x)
                                     (boolean (some schema-attr-idents (keys x)))))))
         expand (fn [db0 elements]
-                 (mapcat (fn [x]
-                           (if (map? x)
-                             (second (parse-entity-map db0 x))
-                             [x]))
-                         elements))
+                 (vec (mapcat (fn [x]
+                                (if (map? x)
+                                  (second (parse-entity-map db0 x))
+                                  [x]))
+                              elements)))
         [db-after datoms]
         (let [schema-elements (filter schema-element? tx-data)
-              data-elements (remove schema-element? tx-data)
+              data-elements (mapv pin-ident-retract (remove schema-element? tx-data))
               [db-mid schema-datoms]
               (if (seq schema-elements)
-                (let [[db1 d1] (run-ops db-before (expand db-before schema-elements)
-                                        (assoc txn :registering? true) tx-fn-fuel)
+                (let [schema-ops (expand db-before schema-elements)
+                      _ (pre-resolve-upserts! db-before schema-ops txn)
+                      [db1 d1] (run-ops db-before schema-ops txn tx-fn-fuel)
                       db2 (derive-schema db1 d1)
                       _ (check-upserted-value-types! db-before db2 @upserted-idents)]
                   [db2 d1])
                 [db-before []])
-              [db-final data-datoms] (run-ops db-mid (expand db-mid data-elements)
-                                              txn tx-fn-fuel)]
+              data-ops (expand db-mid data-elements)
+              _ (pre-resolve-upserts! db-mid data-ops txn)
+              [db-final data-datoms] (run-ops db-mid data-ops txn tx-fn-fuel)]
           [db-final (into schema-datoms data-datoms)])
         
         ;; Every transaction entity carries :db/txInstant unless the tx itself
