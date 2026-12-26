@@ -5,6 +5,7 @@ from .client import (
     KalaError,
     KalaMemory,
     Keyword,
+    __version__,
     edn_encode,
     kw,
 )
@@ -14,7 +15,7 @@ __all__ = [
     "KalaError",
     "KalaMemory",
     "Keyword",
+    "__version__",
     "edn_encode",
     "kw",
 ]
-__version__ = "0.6.0"

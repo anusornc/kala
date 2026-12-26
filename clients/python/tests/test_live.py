@@ -11,8 +11,12 @@ CLIENT_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = CLIENT_DIR.parents[1]
 sys.path.insert(0, str(CLIENT_DIR))
 
-from kala_memory import CasFailedError, KalaMemory, edn_encode, kw  # noqa: E402
-from kala_memory.client import extract_t  # noqa: E402
+from kala_memory import CasFailedError, KalaError, KalaMemory, Keyword, edn_encode, kw  # noqa: E402
+from kala_memory.client import (  # noqa: E402
+    _ident_or_eid,
+    _raise_tool_error,
+    extract_t,
+)
 
 
 class EdnEncodeTest(unittest.TestCase):
@@ -23,9 +27,77 @@ class EdnEncodeTest(unittest.TestCase):
         self.assertEqual(edn_encode(True), "true")
         self.assertEqual(edn_encode(False), "false")
         self.assertEqual(edn_encode(None), "nil")
+        self.assertEqual(edn_encode(float("nan")), "##NaN")
+        self.assertEqual(edn_encode(float("inf")), "##Inf")
+        self.assertEqual(edn_encode(float("-inf")), "##-Inf")
         self.assertEqual(edn_encode([kw("db/add"), 1, kw("p/n"), "x"]), '[:db/add 1 :p/n "x"]')
         self.assertEqual(edn_encode({kw("a"): 1}), "{:a 1}")
         self.assertEqual(edn_encode({1}), "#{1}")
+
+    def test_keyword_rejects_commas_and_delimiters(self) -> None:
+        for bad in [
+            "",
+            ":",
+            "a,b",
+            'a/b][:db/add,:proj/runbook,:proj/cmd,"evil"]',
+            "a/b/c",
+            "a/",
+            "/a",
+            "a b",
+            'a"b',
+            "a;b",
+            "a{b}",
+        ]:
+            with self.assertRaises(ValueError, msg=f"should reject {bad!r}"):
+                Keyword(bad)
+
+    def test_bool_rejected_as_entity_id(self) -> None:
+        for bad in (True, False):
+            with self.assertRaises(ValueError):
+                _ident_or_eid(bad)
+
+    def test_top_level_edn_map_extraction_and_unescaping(self) -> None:
+        raw_cas = (
+            '{:kala/error :transact/cas-failed, '
+            ':op [:db.fn/cas :proj/x :proj/path ":actual fake" "C:\\\\new\\\\test"], '
+            ':old "C:\\\\new\\\\test", :new "D:\\\\tab\\\\file", '
+            ':actual "E:\\\\real\\\\path"}'
+        )
+        with self.assertRaises(CasFailedError) as ctx:
+            _raise_tool_error(raw_cas)
+        self.assertEqual(ctx.exception.old, "C:\\new\\test")
+        self.assertEqual(ctx.exception.new, "D:\\tab\\file")
+        self.assertEqual(ctx.exception.actual, "E:\\real\\path")
+
+        # Quoted error text mentioning :transact/cas-failed must NOT trigger CasFailedError
+        raw_other = (
+            '{:kala/error :mcp/bad-edn, '
+            ':message "mentioning :kala/error :transact/cas-failed inside string"}'
+        )
+        with self.assertRaises(KalaError) as ctx2:
+            _raise_tool_error(raw_other)
+        self.assertNotIsInstance(ctx2.exception, CasFailedError)
+        self.assertEqual(ctx2.exception.kind, ":mcp/bad-edn")
+
+        # extract_t ignores nested :t inside :tempids keys
+        self.assertEqual(
+            extract_t('{:tempids {":t 999" 12}, :t 42, :turn 1}'),
+            42,
+        )
+
+    def test_heavy_stderr_does_not_deadlock(self) -> None:
+        # Spawn a tiny Python script that dumps 128 KiB to stderr BEFORE answering initialize
+        script = (
+            "import json, sys\n"
+            "sys.stderr.write('x' * 131072 + '\\n'); sys.stderr.flush()\n"
+            "line = sys.stdin.readline()\n"
+            "req = json.loads(line)\n"
+            "sys.stdout.write(json.dumps({'jsonrpc':'2.0','id':req['id'],'result':{}}) + '\\n')\n"
+            "sys.stdout.flush()\n"
+            "sys.stdin.readline()\n"
+        )
+        with KalaMemory(cmd=[sys.executable, "-c", script]) as mem:
+            self.assertIsNotNone(mem)
 
 
 class LiveKalaMemoryTest(unittest.TestCase):
