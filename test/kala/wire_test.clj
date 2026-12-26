@@ -60,14 +60,21 @@
       (.writeInt dos 10)
       (.write dos (.getBytes "abcd" "UTF-8"))
       (is (nil? (wire/read-msg (DataInputStream. (ByteArrayInputStream. (.toByteArray baos))))))))
-  (testing "invalid or oversized frame lengths throw ex-info before allocating"
+  (testing "invalid or oversized frame lengths throw ex-info with :protocol/bad-frame before allocating"
     (doseq [bad-len [0 -5 (inc wire/pre-handshake-max-frame-bytes)]]
       (let [baos (ByteArrayOutputStream.)
             dos (DataOutputStream. baos)]
         (.writeInt dos bad-len)
-        (is (thrown? clojure.lang.ExceptionInfo
-                     (wire/read-msg (DataInputStream. (ByteArrayInputStream. (.toByteArray baos)))
-                                    wire/pre-handshake-max-frame-bytes)))))))
+        (let [e (try (wire/read-msg (DataInputStream. (ByteArrayInputStream. (.toByteArray baos)))
+                                    wire/pre-handshake-max-frame-bytes)
+                     nil
+                     (catch clojure.lang.ExceptionInfo ex ex))]
+          (is (some? e))
+          (is (= :protocol/bad-frame (:kala/error (ex-data e))))))))
+  (testing "EDN nil frame raises :protocol/bad-frame instead of looking like EOF"
+    (let [e (try (read-raw "nil") nil (catch clojure.lang.ExceptionInfo ex ex))]
+      (is (some? e))
+      (is (= :protocol/bad-frame (:kala/error (ex-data e)))))))
 
 ;; ---- op table -----------------------------------------------------------------
 

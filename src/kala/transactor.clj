@@ -11,7 +11,8 @@
             [kala.eid :as eid]
             [kala.storage :as storage]
             [kala.wire :as wire])
-  (:import [java.net InetAddress ServerSocket Socket SocketException SocketTimeoutException]
+  (:import [java.io IOException]
+           [java.net InetAddress ServerSocket Socket SocketException SocketTimeoutException]
            [java.nio.channels FileChannel FileLock OverlappingFileLockException]
            [java.nio.file LinkOption OpenOption StandardOpenOption]
            [java.util.concurrent ArrayBlockingQueue BlockingQueue ConcurrentHashMap
@@ -90,18 +91,21 @@
   (get-in @(:speculative state) [:by-id db-ref]))
 
 (defn- db-at [state {:keys [t since-t history db-ref]}]
-  (if (some? db-ref)
-    (or (lookup-speculative state db-ref)
-        (core/err :db/stale-ref
-                  (str "Unknown or evicted speculative db-ref: " (pr-str db-ref))
-                  {:db-ref db-ref}))
-    (let [db (api/db (:conn state))]
-      (cond
-        history (api/history db)
-        since-t (api/since db since-t)
-        t (or (lookup-recent state t)
-              (api/as-of db t))
-        :else db))))
+  (let [base (if (some? db-ref)
+               (let [s (or (lookup-speculative state db-ref)
+                           (core/err :db/stale-ref
+                                     (str "Unknown or evicted speculative db-ref: " (pr-str db-ref))
+                                     {:db-ref db-ref}))]
+                 (if (some? t) (api/as-of s t) s))
+               (let [db (api/db (:conn state))]
+                 (if (some? t)
+                   (or (lookup-recent state t)
+                       (api/as-of db t))
+                   db)))
+        with-since (if (some? since-t) (api/since base since-t) base)]
+    (if history
+      (api/history with-since)
+      with-since)))
 
 (defn- ok [body]
   (merge {:status :ok} body))
@@ -267,14 +271,18 @@
     (with-open [s sock]
       (when-not (.get ^AtomicBoolean (:stopped? state))
         (.setSoTimeout s (int handshake-timeout-ms))
-        (let [in (java.io.BufferedInputStream. (.getInputStream s))
+        (let [handshake-deadline (+ (System/nanoTime)
+                                    (.toNanos TimeUnit/MILLISECONDS (long handshake-timeout-ms)))
+              in (java.io.BufferedInputStream. (.getInputStream s))
               out (java.io.BufferedOutputStream. (.getOutputStream s))]
           (loop [handshaked? false]
             (let [max-bytes (if handshaked?
                               wire/max-frame-bytes
                               wire/pre-handshake-max-frame-bytes)]
               (when-some [msg (try
-                                (wire/read-msg in max-bytes)
+                                (if handshaked?
+                                  (wire/read-msg in max-bytes)
+                                  (wire/read-msg in max-bytes s handshake-deadline))
                                 (catch SocketTimeoutException _
                                   nil)
                                 (catch clojure.lang.ExceptionInfo e
@@ -323,9 +331,9 @@
                       (when-not (and first-msg? (not= :ok (:status reply)))
                         (recur true)))))))))))
     (catch Exception e
-      ;; one line, no stack trace — the codec-silence posture wire_test
-      ;; enforces; parse failures (#32) never reach here
-      (println :CONN-ERR (pr-str (ex-data e)) (.getMessage e)))
+      (when-not (or (.get ^AtomicBoolean (:stopped? state))
+                    (instance? SocketException e))
+        (println :CONN-ERR (pr-str (ex-data e)) (.getMessage e))))
     (finally
       (.remove ^java.util.Set (:sockets state) sock))))
 
@@ -417,7 +425,7 @@
   ;; a truthy non-boolean would silently invert operator intent on the one
   ;; irreversible op, so it is refused above; this one only advises
   (when (and compact (not token))
-    (println :WARN ":compact true without a :token — any client that reaches "
+    (println :WARN ":compact true without a :token — any client that reaches"
              "the wire may prune history (ADR-0010)"))
   (let [store-lock (when (= :file storage)
                      (acquire-store-lock! path))
@@ -473,7 +481,10 @@
                                         (catch RejectedExecutionException _
                                           (.remove sockets sock)
                                           (try (.close sock) (catch Exception _))))))))
-                              (catch SocketException _))
+                              (catch SocketException _)
+                              (catch IOException _
+                                (when-not (or (.isClosed server) (.get stopped?))
+                                  (try (Thread/sleep 50) (catch InterruptedException _)))))
                             (recur)))))]
         (.setDaemon acceptor true)
         (.start acceptor)
@@ -534,6 +545,8 @@
 
 (defn -main [config-path & _]
   (let [config (parse-config (slurp config-path))
-        {:keys [port ^Thread acceptor]} (start! config)]
+        {:keys [port ^Thread acceptor stop!]} (start! config)]
+    (.addShutdownHook (Runtime/getRuntime)
+                      (Thread. ^Runnable #(try (stop!) (catch Throwable _))))
     (println "Transactor listening on" port "storage" (:storage config))
     (.join acceptor)))

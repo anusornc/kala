@@ -7,6 +7,7 @@
   (:require [clojure.test :refer [deftest is testing]]
             [kala.api :as api]
             [kala.client :as client]
+            [kala.eid :as eid]
             [kala.storage :as storage]
             [kala.storage.memory :as memory]
             [kala.transactor :as tx]
@@ -895,4 +896,59 @@
       (finally
         (client/close conn)
         ((:stop! t))))))
+
+(deftest client-time-travel-pinning-db-t-and-entid-parity
+  (let [t (start-transactor!)
+        conn (client/connect {:host "127.0.0.1" :port (:port t)})]
+    (try
+      (define! conn "n" :person/name :db.type/string)
+      (let [r1 (api/transact conn [[:db/add "a" :person/name "Alice"]])
+            t1 (:t r1)
+            db1 (api/db conn)
+            r2 (api/transact conn [[:db/add "b" :person/name "Bob"]])
+            t2 (:t r2)
+            _ (api/transact conn [[:db/add "c" :person/name "Carol"]])
+            db3 (api/db conn)]
+        (testing "history on pinned db or as-of stays pinned to t and does not leak later commits"
+          (is (= #{"Alice"} (q-set (api/history db1) '[:find ?n :where [_ :person/name ?n]])))
+          (is (= #{"Alice"} (q-set (api/history (api/as-of db3 t1)) '[:find ?n :where [_ :person/name ?n]]))))
+        (testing "since on as-of keeps upper bound t"
+          (is (= #{"Bob"} (q-set (api/since (api/as-of db3 t2) t1) '[:find ?n :where [_ :person/name ?n]]))))
+        (testing "nested as-of clamps monotonically to the earlier t"
+          (is (= #{"Alice"} (q-set (api/as-of (api/as-of db3 t1) t2) '[:find ?n :where [_ :person/name ?n]]))))
+        (testing "db-t returns normalized t on as-of(tx-eid), since, history, and with :db-after"
+          (is (= t1 (api/db-t (api/as-of db3 (eid/tx-eid t1)))))
+          (is (= (:t db3) (api/db-t (api/since db3 t1))))
+          (is (= t1 (api/db-t (api/history db1))))
+          (let [w (api/with db3 [[:db/add "w" :person/name "Spec"]])]
+            (is (= (:t w) (api/db-t (:db-after w))))))
+        (testing "entid works on a since view in client mode"
+          (is (= (api/entid db3 :person/name)
+                 (api/entid (api/since db3 t2) :person/name)))))
+      (finally
+        (client/close conn)
+        ((:stop! t))))))
+
+(deftest pre-handshake-slowloris-respects-monotonic-deadline
+  (let [t (tx/start! {:storage :memory :port 0 :handshake-timeout-ms 200})]
+    (try
+      (with-open [sock (java.net.Socket. "127.0.0.1" (int (:port t)))]
+        (.setSoTimeout sock 2000)
+        (let [out (java.io.DataOutputStream. (.getOutputStream sock))
+              in (.getInputStream sock)
+              start-ms (System/currentTimeMillis)]
+          (.writeInt out 200)
+          (.flush out)
+          (loop [i 0]
+            (when (< i 12)
+              (try
+                (.write out (int \space))
+                (.flush out)
+                (Thread/sleep 40)
+                (catch java.io.IOException _))
+              (recur (inc i))))
+          (is (neg? (try (.read in) (catch java.io.IOException _ -1)))
+              "transactor must close trickling unauthenticated socket past deadline")
+          (is (< (- (System/currentTimeMillis) start-ms) 1500))))
+      (finally ((:stop! t))))))
 

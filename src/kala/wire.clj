@@ -178,47 +178,71 @@
 (defn- to-uri [s]
   (java.net.URI. (str s)))
 
-(defn- to-edn [x]
+(defn to-edn [x]
   (walk/postwalk (fn [v]
                    (cond
                      (bytes? v) (tagged-literal 'dos/b64 (b64-encode v))
                      (instance? Float v) (tagged-literal 'dos/float (float v))
+                     (instance? java.math.BigInteger v) (bigint v)
                      (instance? java.net.URI v) (tagged-literal 'dos/uri (str v))
                      :else v))
                  x))
+
+(defn- apply-deadline! [^java.net.Socket sock ^long deadline-nanos]
+  (when sock
+    (let [rem-ns (- deadline-nanos (System/nanoTime))]
+      (when (<= rem-ns 0)
+        (throw (java.net.SocketTimeoutException. "Frame read deadline exceeded")))
+      (let [rem-ms (long (max 1 (min Integer/MAX_VALUE (quot (+ rem-ns 999999) 1000000))))]
+        (.setSoTimeout sock (int rem-ms))))))
 
 (defn read-msg
   "One message from the stream, or nil at EOF — clean or mid-frame
   (a truncated frame never decodes). An invalid or oversized frame length
   throws ex-info before allocating; a frame that arrived whole but cannot
-  be read as EDN throws ex-info carrying {:frame <raw text>} with the
-  reader error as cause (#32) — the transactor turns either into a
-  :protocol/bad-frame reply and closes the connection."
-  ([in] (read-msg in max-frame-bytes))
-  ([in max-bytes]
+  be read as EDN throws ex-info carrying {:kala/error :protocol/bad-frame
+  :frame <raw text>} with the reader error as cause (#32) — the transactor
+  turns either into a :protocol/bad-frame reply and closes the connection.
+  The 4-arity enforces a monotonic System/nanoTime deadline across the
+  entire frame read so trickling peers cannot hold a worker past timeout."
+  ([in] (read-msg in max-frame-bytes nil 0))
+  ([in max-bytes] (read-msg in max-bytes nil 0))
+  ([in max-bytes ^java.net.Socket sock ^long deadline-nanos]
    (let [dis (DataInputStream. in)]
      (try
+       (when sock (apply-deadline! sock deadline-nanos))
        (let [len (.readInt dis)]
          (when (or (not (pos? len)) (> len (int max-bytes)))
            (throw (ex-info "Invalid or oversized frame length"
-                           {:len len :max-bytes max-bytes})))
+                           {:kala/error :protocol/bad-frame
+                            :len len :max-bytes max-bytes})))
          (let [buf (byte-array len)
                read (loop [off 0]
                       (if (< off len)
-                        (let [n (.read dis buf off (- len off))]
-                          (if (pos? n)
-                            (recur (+ off n))
-                            off))                       ; EOF mid-frame
+                        (do
+                          (when sock (apply-deadline! sock deadline-nanos))
+                          (let [n (.read dis buf off (- len off))]
+                            (if (pos? n)
+                              (recur (+ off n))
+                              off)))                    ; EOF mid-frame
                         len))]
            (when (= read len)
-             (let [frame (String. buf StandardCharsets/UTF_8)]
-               (try
-                 (edn/read-string {:readers {'dos/b64 b64-decode
-                                             'dos/float float
-                                             'dos/uri to-uri}}
-                                  frame)
-                 (catch Exception e
-                   (throw (ex-info "Unparseable frame" {:frame frame} e))))))))
+             (let [frame (String. buf StandardCharsets/UTF_8)
+                   parsed (try
+                            (edn/read-string {:readers {'dos/b64 b64-decode
+                                                        'dos/float float
+                                                        'dos/uri to-uri}}
+                                             frame)
+                            (catch Exception e
+                              (throw (ex-info "Unparseable frame"
+                                              {:kala/error :protocol/bad-frame
+                                               :frame frame}
+                                              e))))]
+               (when (nil? parsed)
+                 (throw (ex-info "Empty or nil frame"
+                                 {:kala/error :protocol/bad-frame
+                                  :frame frame})))
+               parsed))))
        (catch java.io.EOFException _ nil)
        (catch java.net.SocketException _ nil)))))
 
@@ -227,6 +251,11 @@
   [out msg]
   (let [dos (DataOutputStream. out)
         payload (.getBytes (pr-str (to-edn msg)) StandardCharsets/UTF_8)]
+    (when (> (alength payload) (int max-frame-bytes))
+      (throw (ex-info "Outgoing frame exceeds max-frame-bytes"
+                      {:kala/error :protocol/bad-frame
+                       :len (alength payload)
+                       :max-bytes max-frame-bytes})))
     (.writeInt dos (alength payload))
     (.write dos payload)
     (.flush dos)))

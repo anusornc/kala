@@ -9,9 +9,11 @@
   :db-before/:db-after markers at the surrounding ts. Entity navigation is
   a peer-only feature and is rejected explicitly in client mode."
   (:require [kala.core :as core]
+            [kala.eid :as eid]
             [kala.wire :as wire])
   (:import [java.io BufferedInputStream BufferedOutputStream IOException]
-           [java.net InetSocketAddress Socket]))
+           [java.net InetSocketAddress Socket]
+           [java.util.concurrent.locks ReentrantLock]))
 
 (defrecord ClientConn [socket in out lock token])
 
@@ -27,22 +29,24 @@
               (str "Client " option " must be a positive integer (ms)")
               {:option option})))
 
-(defn- db-extras [{:keys [mode t spec]}]
-  (cond
-    (some? spec) {:db-ref spec}
-    (= mode :as-of) {:t t}
-    (= mode :since) {:since-t t}
-    (= mode :history) {:history true}
-    ;; a :current marker stands for one db value: pin the t it was taken at
-    t {:t t}
-    :else {}))
+(defn- db-extras [{:keys [mode t since-t history? spec]}]
+  (if (some? spec)
+    (cond-> {:db-ref spec}
+      (= mode :as-of) (assoc :t t)
+      (some? since-t) (assoc :since-t since-t)
+      history? (assoc :history true))
+    (cond-> {}
+      (some? t) (assoc :t t)
+      (some? since-t) (assoc :since-t since-t)
+      history? (assoc :history true))))
 
 (defn- close-quietly! [^Socket sock]
   (when sock
     (try (.close sock) (catch Exception _))))
 
 (defn- request [^ClientConn c msg]
-  (locking (:lock c)
+  (let [^ReentrantLock lk (:lock c)]
+    (.lock lk)
     (try
       (wire/write-msg (:out c) msg)
       (or (wire/read-msg (:in c))
@@ -56,7 +60,9 @@
                         e)))
       (catch clojure.lang.ExceptionInfo e
         (close-quietly! (:socket c))
-        (throw e)))))
+        (throw e))
+      (finally
+        (.unlock lk)))))
 
 ;; db-marker fields (:t / :since-t / :history / :db-ref) ride only the ops
 ;; the wire table flags :db-reference? — the table is the one place that
@@ -126,10 +132,9 @@
       (let [c (->ClientConn sock
                             (BufferedInputStream. (.getInputStream sock))
                             (BufferedOutputStream. (.getOutputStream sock))
-                            (Object.)
+                            (ReentrantLock.)
                             token)]
-        (locking (:lock c)
-          (handshake! sock (:in c) (:out c) token))
+        (handshake! sock (:in c) (:out c) token)
         (.setSoTimeout sock (int (or read-timeout-ms 0)))
         (assoc c :connect-timeout-ms connect-timeout-ms))
       (catch IOException e
@@ -199,27 +204,48 @@
   [^RemoteDb db ident]
   (if (int? ident)
     ident
-    (let [rows (:rows (check (request-db db :q
+    (let [lookup-db (cond-> db
+                      (some? (:since-t db)) (dissoc :since-t)
+                      (:history? db) (dissoc :history?))
+          rows (:rows (check (request-db lookup-db :q
                                         {:op :q
                                          :query '[:find ?e :in $ ?i :where [?e :db/ident ?i]]
                                          :args [ident]})))]
       (ffirst rows))))
 
+(defn- norm-t-marker [t]
+  (if (and (int? t) (eid/tx-eid? t))
+    (eid/eid->t t)
+    t))
+
 (defn as-of
   "A marker for the server-side db value as of t (a t counter or tx entity id)."
   [^RemoteDb db t]
-  (->RemoteDb (:conn db) :as-of t nil))
+  (let [nt (norm-t-marker t)
+        eff-t (if (and (int? nt) (int? (:t db)))
+                (min (:t db) nt)
+                nt)]
+    (cond-> (->RemoteDb (:conn db) :as-of eff-t (:spec db))
+      (some? (:since-t db)) (assoc :since-t (:since-t db)))))
 
 (defn since
   "A marker for a server-side since view: only facts asserted after t."
   [^RemoteDb db t]
-  (->RemoteDb (:conn db) :since t nil))
+  (let [nt (norm-t-marker t)
+        eff-since (if (and (int? nt) (int? (:since-t db)))
+                    (max (:since-t db) nt)
+                    nt)]
+    (cond-> (->RemoteDb (:conn db) :since (:t db) (:spec db))
+      true (assoc :since-t eff-since)
+      (:history? db) (assoc :history? true))))
 
 (defn history
   "A marker for the server-side history value (every assertion and
   retraction, each with its added flag)."
   [^RemoteDb db]
-  (->RemoteDb (:conn db) :history nil nil))
+  (cond-> (->RemoteDb (:conn db) :history (:t db) (:spec db))
+    true (assoc :history? true)
+    (some? (:since-t db)) (assoc :since-t (:since-t db))))
 
 (defn with
   "Speculative transaction executed server-side against the remote db (or
@@ -231,7 +257,7 @@
         (check (request-db db :with
                            {:op :with :tx-data tx-data}))]
     {:db-before db
-     :db-after (->RemoteDb (:conn db) :spec nil db-ref)
+     :db-after (->RemoteDb (:conn db) :spec t db-ref)
      :t t
      :tx-data tx-data
      :tempids tempids}))
@@ -264,20 +290,19 @@
           (.setSoTimeout sock 0)
           (let [stop-flag (atom false)
                 thread (Thread. (fn []
-                                  ;; no catch: a stop reads nil through
-                                  ;; read-msg's EOF/SocketException rule, and
-                                  ;; a throwing callback surfaces on the
-                                  ;; thread instead of dying silently
-                                  (loop []
-                                    (when-not @stop-flag
-                                      (when-some [msg (wire/read-msg in)]
-                                        (callback msg)
-                                        (recur))))))]
+                                  (try
+                                    (loop []
+                                      (when-not @stop-flag
+                                        (when-some [msg (wire/read-msg in)]
+                                          (callback msg)
+                                          (recur))))
+                                    (finally
+                                      (close-quietly! sock)))))]
             (.setDaemon thread true)
             (.start thread)
             {:stop! (fn []
                       (reset! stop-flag true)
-                      (.close sock))})))
+                      (close-quietly! sock))})))
       (catch IOException e
         (try (.close sock) (catch Exception _))
         (throw (ex-info (or (.getMessage e) "Client listen failed")
