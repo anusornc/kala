@@ -431,7 +431,6 @@
     (api/transact conn [[:db/add "a" :db/ident :item/tag]
                         [:db/add "a" :db/valueType :db.type/string]
                         [:db/add "a" :db/cardinality :db.cardinality/many]])
-    ;; 1 turn + 2 entities (3 nodes total), but 20 datoms across them
     (api/transact conn (into []
                              (for [e ["e1" "e2"]
                                    i (range 10)]

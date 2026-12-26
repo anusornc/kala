@@ -224,7 +224,7 @@
                           (let [n (.read dis buf off (- len off))]
                             (if (pos? n)
                               (recur (+ off n))
-                              off)))                    ; EOF mid-frame
+                              off)))
                         len))]
            (when (= read len)
              (let [frame (String. buf StandardCharsets/UTF_8)

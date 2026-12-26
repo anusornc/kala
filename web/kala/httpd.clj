@@ -151,8 +151,6 @@
     (catch Exception _ false)))
 
 (defn- check-loopback-request!
-  "Reject DNS rebinding (non-loopback Host) and cross-origin browser CSRF
-   (non-loopback Origin or cross-site Sec-Fetch-Site)."
   [^HttpExchange ex]
   (let [hdrs (.getRequestHeaders ex)
         host (.getFirst hdrs "Host")

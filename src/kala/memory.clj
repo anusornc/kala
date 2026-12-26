@@ -39,9 +39,6 @@
 (def ^:private spine-idents (mapv :db/ident spine))
 
 (def ^:private reserved-write-attrs
-  "Session attribution and executable transaction functions are outside the
-  data-only memory write boundary. record refuses them — including reverse-ref
-  spellings and their numeric entity ids."
   #{:memory/session :memory/_session :memory.session/id :memory.session/_id
     :db/fn :db/_fn})
 
@@ -180,8 +177,6 @@
     (check-source-value! db v)))
 
 (defn- check-value!
-  "Walk a map form's values: component children are entity maps too (including
-  inside vectors, lists, and sets)."
   [ctx v]
   (cond
     (map? v) (check-entity-map! ctx v)
@@ -202,11 +197,6 @@
         :else (check-value! ctx v)))))
 
 (defn- check-op!
-  "One op vector. Data-only is an allowlist, not a case list: an op whose
-  head record does not name is refused outright, whatever it is — the
-  transactor grows op kinds, and a refusal must not depend on remembering
-  to enumerate the dangerous ones. For the allowed heads, the attribute
-  slot is checked against both keywords and numeric attribute entity ids."
   [{:keys [db] :as ctx} op]
   (let [[head & args] op]
     (cond
@@ -237,9 +227,6 @@
                 (check-source-value! db nv)))))))))
 
 (defn- check-user-ops!
-  "Refuse reserved attributes anywhere in user transaction data — op
-  vectors, entity maps, and nested component maps (including in sets) — and
-  validate citation coordinates."
   [db tx-data]
   (let [ctx (write-guard-context db)]
     (run! (fn [op]

@@ -69,7 +69,6 @@ class EdnEncodeTest(unittest.TestCase):
         self.assertEqual(ctx.exception.new, "D:\\tab\\file")
         self.assertEqual(ctx.exception.actual, "E:\\real\\path")
 
-        # Quoted error text mentioning :transact/cas-failed must NOT trigger CasFailedError
         raw_other = (
             '{:kala/error :mcp/bad-edn, '
             ':message "mentioning :kala/error :transact/cas-failed inside string"}'
@@ -79,14 +78,12 @@ class EdnEncodeTest(unittest.TestCase):
         self.assertNotIsInstance(ctx2.exception, CasFailedError)
         self.assertEqual(ctx2.exception.kind, ":mcp/bad-edn")
 
-        # extract_t ignores nested :t inside :tempids keys
         self.assertEqual(
             extract_t('{:tempids {":t 999" 12}, :t 42, :turn 1}'),
             42,
         )
 
     def test_heavy_stderr_does_not_deadlock(self) -> None:
-        # Spawn a tiny Python script that dumps 128 KiB to stderr BEFORE answering initialize
         script = (
             "import json, sys\n"
             "sys.stderr.write('x' * 131072 + '\\n'); sys.stderr.flush()\n"

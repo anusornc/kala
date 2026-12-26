@@ -19,7 +19,7 @@ import re
 import subprocess
 import tempfile
 import threading
-from typing import Any, Iterable, Sequence
+from typing import Any, Iterable, Sequence, TypeGuard
 
 __version__ = "0.6.0"
 
@@ -107,13 +107,13 @@ def edn_encode(value: Any) -> str:
     raise TypeError(f"Unsupported value for EDN encoding: {type(value).__name__}")
 
 
-def _is_int_eid(value: Any) -> bool:
+def _is_int_eid(value: Any) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
 def _ident_or_eid(entity: int | str | Keyword) -> int | Keyword:
     if _is_int_eid(entity) or isinstance(entity, Keyword):
-        return entity  # type: ignore[return-value]
+        return entity
     if isinstance(entity, str) and entity.startswith(":"):
         return Keyword(entity)
     raise ValueError(
@@ -142,7 +142,6 @@ def _skip_edn_ws(text: str, i: int) -> int:
 
 
 def _read_edn_form(text: str, i: int) -> tuple[Any, int]:
-    """Read one EDN form starting at index `i`, returning `(value, next_index)`."""
     n = len(text)
     i = _skip_edn_ws(text, i)
     if i >= n:
@@ -192,7 +191,6 @@ def _read_edn_form(text: str, i: int) -> tuple[Any, int]:
 
 
 def _parse_top_level_edn_map(text: str) -> dict[str, Any]:
-    """Parse top-level key/value pairs from an EDN map without regex leakage."""
     i = _skip_edn_ws(text, 0)
     n = len(text)
     if i >= n or text[i] != "{":

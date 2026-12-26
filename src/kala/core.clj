@@ -348,12 +348,9 @@
 ;; are pure functions of one attribute's slice of an index: a flat vector for
 ;; scans, and hash maps for [a v] / [e a] point lookups.
 ;;
-;; The views cache through kala.weak-cache, keyed by the db value itself —
-;; db values must stay plain maps (structural equality is part of their
-;; observable surface), and caching views is sound because a view is a pure
-;; function of the index sets. Views reference only datoms, so no
-;; strip-before-store is needed. Clojure maps cache their hashCode, so the
-;; equality-keyed lookup is O(1) after the first touch of a db value.
+;; The views cache through kala.weak-cache/make-identity, keyed by db-value
+;; reference identity so lookups stay O(1) without hashing all four sorted
+;; sets. Views reference only datoms, so no strip-before-store is needed.
 
 (def ^:private view-caches (weak-cache/make-identity))
 

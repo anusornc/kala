@@ -479,11 +479,6 @@
         f))))
 
 (defn- fn-output->ops
-  "A transaction function's return value as list-form ops spliced at the
-  call position: nil is a no-op, sequential values expand any map elements
-  and keep vector ops, a map is one entity-map expansion against the db as
-  of the call position. Anything else is a structural fn failure
-  (:transact/bad-tx-fn)."
   [db out op source]
   (cond
     (nil? out) []
