@@ -58,7 +58,7 @@
       </ul>
     </article>
     <article class="ba-card ba-after">
-      <div class="ba-tag">AFTER · KALA MCP (v0.6.0 · APACHE-2.0)</div>
+      <div class="ba-tag">AFTER · KALA MCP (v0.6.1 · APACHE-2.0)</div>
       <h3>Every correction is guarded, attributed, and rewindable.</h3>
       <ul>
         <li><strong>1 atomic fix landed (<code>t=11</code>); 3 stale CAS writes refused</strong> with <code>:transact/cas-failed</code> carrying <code>:actual "staging-eu"</code>.</li>
@@ -211,7 +211,7 @@ python3 examples/agent-memory-quickstart/demo.py</code></pre>
   "mcpServers": {
     "kala": {
       "command": "java",
-      "args": ["-jar", "/ABS/PATH/TO/kala-mcp-0.6.0.jar", "/ABS/PATH/TO/mcp.edn"]
+      "args": ["-jar", "/ABS/PATH/TO/kala-mcp-0.6.1-standalone.jar", "/ABS/PATH/TO/mcp.edn"]
     }
   }
 }</code></pre>
@@ -228,16 +228,16 @@ python3 examples/agent-memory-quickstart/demo.py</code></pre>
 }</code></pre>
   </div>
   <div class="code-panel tab-panel" data-panel="docker" hidden>
-    <div class="code-head"><span>Docker stdio (build v0.6.0 locally or use :0.5.0)</span><button class="copy-btn" type="button">Copy</button></div>
-    <pre><code># Build v0.6.0 locally from this repo:
-clojure -T:build mcp-uberjar
-docker build -t kala-mcp:0.6.0 -f docker/Dockerfile .
+    <div class="code-head"><span>Docker stdio (build v0.6.1 locally or use :0.5.0)</span><button class="copy-btn" type="button">Copy</button></div>
+    <pre><code># Build v0.6.1 locally from this repo:
+RELEASE_VERSION=0.6.1 clojure -T:build mcp-uberjar
+docker build --build-arg JAR_FILE=target/kala-mcp-0.6.1-standalone.jar -t kala-mcp:0.6.1 -f docker/Dockerfile .
 
 # Configure MCP client:
 docker run -i --rm \
   -v /ABS/PATH/TO/mcp.edn:/data/mcp.edn:ro \
   -v /ABS/PATH/TO/store:/data/store \
-  kala-mcp:0.6.0</code></pre>
+  kala-mcp:0.6.1</code></pre>
   </div>
 
   <div class="code-panel" style="margin-top:18px;">

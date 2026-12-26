@@ -21,7 +21,7 @@ import tempfile
 import threading
 from typing import Any, Iterable, Sequence, TypeGuard
 
-__version__ = "0.6.0"
+__version__ = "0.6.1"
 
 _KEYWORD_RE = re.compile(
     r"^[A-Za-z0-9*+!_?'<>=$&%.-]+(?:/[A-Za-z0-9*+!_?'<>=$&%.-]+)?$"

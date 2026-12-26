@@ -40,7 +40,7 @@
     <div id="doc-nav">
       <div class="nav-group">
         <div class="nav-group-title">Getting Started</div>
-        <a href="#quickstart">Quickstart (v0.6.0)</a>
+        <a href="#quickstart">Quickstart (v0.6.1)</a>
         <a href="#information-model">Information Model &amp; Indexes</a>
         <a href="#access-modes">Peer · Transactor · Client</a>
       </div>
@@ -79,7 +79,7 @@
   </aside>
 
   <main class="docs-content">
-    <div class="eyebrow">DOCUMENTATION · V0.6.0 · APACHE-2.0</div>
+    <div class="eyebrow">DOCUMENTATION · V0.6.1 · APACHE-2.0</div>
     <h1 class="docs-title">Kala Docs &amp; API Reference</h1>
     <p class="docs-lede">
       Everything you need to embed Kala, run a single-writer transactor, write Datalog queries,
@@ -93,10 +93,10 @@
       <div class="code-panel">
         <div class="code-head">deps.edn</div>
 <pre><code>;; Core database + transactor + client + kala.memory
-io.github.anusornc/kala     {:mvn/version "0.6.0"}
+io.github.anusornc/kala     {:mvn/version "0.6.1"}
 
 ;; Optional: MCP stdio server (separate artifact)
-io.github.anusornc/kala-mcp {:mvn/version "0.6.0"}</code></pre>
+io.github.anusornc/kala-mcp {:mvn/version "0.6.1"}</code></pre>
       </div>
       <p>Or clone the repo and run the end-to-end asserted walkthrough (covers peer, schema, Datalog, rules, pull, CAS, <code>:db/fn</code>, time travel, file recovery, and remote client):</p>
       <div class="code-panel">
@@ -380,10 +380,11 @@ clojure -M:mcp mcp.edn
 clojure -T:build mcp-uberjar
 java -jar target/kala-mcp-*-standalone.jar mcp.edn
 
-# Option C: Docker OCI image (matches docker/Dockerfile; build 0.6.0 locally or use :0.5.0)
-docker build -t kala-mcp:0.6.0 -f docker/Dockerfile .
+# Option C: Docker OCI image (matches docker/Dockerfile; build 0.6.1 locally or use :0.5.0)
+RELEASE_VERSION=0.6.1 clojure -T:build mcp-uberjar
+docker build --build-arg JAR_FILE=target/kala-mcp-0.6.1-standalone.jar -t kala-mcp:0.6.1 -f docker/Dockerfile .
 docker run -i --rm -v $(pwd)/mcp.edn:/data/mcp.edn:ro -v /var/data/agent-memory:/data/store \
-  kala-mcp:0.6.0</code></pre>
+  kala-mcp:0.6.1</code></pre>
       </div>
     </section>
 

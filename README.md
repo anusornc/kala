@@ -177,14 +177,14 @@ user-authenticated commands (bump `server.json`'s version and the image tag
 together on release):
 
 ```bash
-RELEASE_VERSION=0.6.0 clojure -T:build mcp-uberjar
-docker build --build-arg JAR_FILE=target/kala-mcp-0.6.0-standalone.jar -t ghcr.io/anusornc/kala-mcp:0.6.0 -f docker/Dockerfile . && docker push ghcr.io/anusornc/kala-mcp:0.6.0
+RELEASE_VERSION=0.6.1 clojure -T:build mcp-uberjar
+docker build --build-arg JAR_FILE=target/kala-mcp-0.6.1-standalone.jar -t ghcr.io/anusornc/kala-mcp:0.6.1 -f docker/Dockerfile . && docker push ghcr.io/anusornc/kala-mcp:0.6.1
 mcp-publisher login github && mcp-publisher publish
 ```
 
 ## Using Kala from Python
 
-A zero-dependency Python client lives in [clients/python/](clients/python/) (wraps `kala-mcp` over stdio — works with Clojure CLI, the standalone `v0.6.0` jar, or Docker; zero pip packages):
+A zero-dependency Python client lives in [clients/python/](clients/python/) (wraps `kala-mcp` over stdio — works with Clojure CLI, the standalone `v0.6.1` jar, or Docker; zero pip packages):
 
 ```bash
 pip install ./clients/python
@@ -263,8 +263,8 @@ clearer `:transact/unknown-attribute` hints.
 Kala is published to [Clojars](https://clojars.org/io.github.anusornc/kala):
 
 ```clojure
-io.github.anusornc/kala     {:mvn/version "0.6.0"}   ; the database + memory layer
-io.github.anusornc/kala-mcp {:mvn/version "0.6.0"}   ; the MCP server (separate artifact)
+io.github.anusornc/kala     {:mvn/version "0.6.1"}   ; the database + memory layer
+io.github.anusornc/kala-mcp {:mvn/version "0.6.1"}   ; the MCP server (separate artifact)
 ```
 
 Releases are tag-triggered: pushing a `v*` tag runs the behavioral matrix

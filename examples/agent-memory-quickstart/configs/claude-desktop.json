@@ -2,7 +2,7 @@
   "mcpServers": {
     "kala": {
       "command": "java",
-      "args": ["-jar", "/ABS/PATH/TO/kala-mcp-0.6.0.jar", "/ABS/PATH/TO/mcp.edn"]
+      "args": ["-jar", "/ABS/PATH/TO/kala-mcp-0.6.1-standalone.jar", "/ABS/PATH/TO/mcp.edn"]
     }
   }
 }

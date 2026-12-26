@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kala-memory"
-version = "0.6.0"
+version = "0.6.1"
 description = "Zero-dependency Python client for Kala's time-traveling, provenance-tracked AI agent memory over MCP stdio."
 readme = "README.md"
 license = {text = "Apache-2.0"}

@@ -6,7 +6,7 @@
         "run", "-i", "--rm",
         "-v", "/ABS/PATH/TO/mcp.edn:/data/mcp.edn:ro",
         "-v", "/ABS/PATH/TO/store:/data/store",
-        "kala-mcp:0.6.0"
+        "kala-mcp:0.6.1"
       ]
     }
   }

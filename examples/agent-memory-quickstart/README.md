@@ -10,10 +10,10 @@ Requires Clojure CLI (`clojure`) and Python 3 (stdlib only, zero pip packages):
 python3 examples/agent-memory-quickstart/demo.py
 ```
 
-Or run it against the standalone jar (`v0.6.0`):
+Or run it against the standalone jar (`v0.6.1`):
 
 ```bash
-python3 examples/agent-memory-quickstart/demo.py --jar /path/to/kala-mcp-0.6.0.jar
+python3 examples/agent-memory-quickstart/demo.py --jar /path/to/kala-mcp-0.6.1-standalone.jar
 ```
 
 ### What it proves (against a real persisted file store)
@@ -44,13 +44,13 @@ Ready-made configs live in [`configs/`](configs/):
 | **Cursor** | [`configs/cursor-mcp.json`](configs/cursor-mcp.json) | `<your-repo>/.cursor/mcp.json` |
 | **Docker (stdio)** | [`configs/docker-mcp.json`](configs/docker-mcp.json) | Any MCP client |
 
-> **Building the standalone jar / Docker image (`0.6.0`):**
-> - Download `kala-mcp-0.6.0.jar` from [GitHub Releases](https://github.com/anusornc/kala/releases/tag/v0.6.0) (library jar on [Clojars](https://clojars.org/io.github.anusornc/kala-mcp)), or build a local standalone uberjar & container:
+> **Building the standalone jar / Docker image (`0.6.1`):**
+> - Download `kala-mcp-0.6.1-standalone.jar` from [GitHub Releases](https://github.com/anusornc/kala/releases/tag/v0.6.1) (library jar on [Clojars](https://clojars.org/io.github.anusornc/kala-mcp)), or build a local standalone uberjar & container:
 >   ```bash
->   clojure -T:build mcp-uberjar
->   docker build -t kala-mcp:0.6.0 -f docker/Dockerfile .
+>   RELEASE_VERSION=0.6.1 clojure -T:build mcp-uberjar
+>   docker build --build-arg JAR_FILE=target/kala-mcp-0.6.1-standalone.jar -t kala-mcp:0.6.1 -f docker/Dockerfile .
 >   ```
-> - Note: the published GHCR container tag currently sits at `ghcr.io/anusornc/kala-mcp:0.5.0`; use the local build above (or the `0.6.0` release jar) for `v0.6.0` features (`memory/context` single-pass speedup + Apache-2.0).
+> - Note: the published GHCR container tag currently sits at `ghcr.io/anusornc/kala-mcp:0.5.0`; use the local build above (or the `0.6.1` release standalone jar) for `v0.6.1` fixes and features.
 
 ## 3. Sharing One Memory Across Multiple Agents
 

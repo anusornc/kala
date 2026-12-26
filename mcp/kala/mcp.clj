@@ -260,7 +260,7 @@
             (with-open [in (io/input-stream res)]
               (.getProperty (doto (Properties.) (.load in)) "version"))
             (catch Exception _ nil)))
-        "0.6.0")))
+        "0.6.1")))
 
 (defn- initialize-result
   [{:keys [protocolVersion] :as _params}]
