@@ -54,12 +54,11 @@
 (defn user-alloc-index
   "The allocation counter one past user entity id x — the inverse of
   alloc-user-eid — or nil if x is not a user entity id. Replay restores
-  ::core/next-idx by taking the max of this over every datom's entity slot."
+  ::core/next-idx by taking the max of this over every datom's entity slot
+  and ref value slot."
   [x]
   (when (partition-of? (:db.part/user partitions) x)
-    (inc (+ (* (bit-and (bit-shift-right x block-bits) (dec block-count))
-               block-count)
-            (bit-and x (dec block-count))))))
+    (inc (bit-and x payload-mask))))
 
 (defn user-eid?
   "Is x a partition-1 (transacted entity) id?"

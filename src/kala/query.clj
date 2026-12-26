@@ -43,8 +43,26 @@
 
 ;; ---- built-ins for predicates and function expressions ------------------------
 
+(defn- builtin-=
+  ([_] true)
+  ([a b] (core/value-eq a b))
+  ([a b & more]
+   (and (core/value-eq a b)
+        (loop [prev b, xs more]
+          (if-let [s (seq xs)]
+            (let [cur (first s)]
+              (if (core/value-eq prev cur)
+                (recur cur (rest s))
+                false))
+            true)))))
+
+(defn- builtin-not=
+  ([_] false)
+  ([a b] (not (core/value-eq a b)))
+  ([a b & more] (not (apply builtin-= a b more))))
+
 (def ^:private builtins
-  {'< < '> > '<= <= '>= >= '= = 'not= not=
+  {'< < '> > '<= <= '>= >= '= builtin-= 'not= builtin-not=
    '+ + '- - '* * 'quot quot 'mod mod 'inc inc 'dec dec
    'str str 'count count
    'lower-case str/lower-case 'upper-case str/upper-case
@@ -144,6 +162,9 @@
   nothing changes). Original values are kept in emitted tuples."
   [v]
   (cond
+    (instance? java.math.BigInteger v)
+    (bigint v)
+
     (instance? Float v)
     (let [d (.doubleValue ^Float v)]
       (if (== d 0.0) 0.0 d))
@@ -1286,6 +1307,13 @@
 
 ;; ---- :in bindings ----------------------------------------------------------------
 
+(defn- unify-slot! [^objects row ^long idx v]
+  (let [existing (aget row (int idx))]
+    (cond
+      (identical? existing unbound) (do (aset row (int idx) v) true)
+      (core/value-eq existing v) true
+      :else false)))
+
 (defn- bind-input! [^ArrayList sols binding-form value var->idx n-vars]
   (cond
     (symbol? binding-form)
@@ -1295,7 +1323,10 @@
             cnt (.size sols)
             out (ArrayList. cnt)]
         (dotimes [i cnt]
-          (.add out (copy-set1 (.get sols i) n-vars idx value)))
+          (let [^objects row (.get sols i)
+                ^objects r (Arrays/copyOf row (int n-vars))]
+            (when (unify-slot! r idx value)
+              (.add out r))))
         out))
 
     (and (vector? binding-form) (= '... (last binding-form)))
@@ -1303,6 +1334,8 @@
       (when-not (= 1 (count vars))
         (core/err :query/bad-binding "Only single-var collection bindings are supported" {:binding binding-form}))
       (let [sym (first vars)]
+        (when-not (or (= sym '_) (var-sym? sym))
+          (core/err :query/bad-binding "Collection binding must use a variable symbol or _" {:binding binding-form}))
         (cond
           (empty? value) (ArrayList. 0)
           (= sym '_) (let [cnt (.size sols)
@@ -1320,7 +1353,9 @@
                   (dotimes [i cnt]
                     (let [^objects row (.get sols i)]
                       (doseq [x value]
-                        (.add out (copy-set1 row n-vars idx x)))))
+                        (let [^objects r (Arrays/copyOf row (int n-vars))]
+                          (when (unify-slot! r idx x)
+                            (.add out r))))))
                   out))))
 
     (and (vector? binding-form) (= 1 (count binding-form)) (vector? (first binding-form)))
@@ -1334,11 +1369,14 @@
           (doseq [tup value]
             (let [^objects r (Arrays/copyOf row (int n-vars))
                   limit (min vc (count tup))]
-              (dotimes [k limit]
-                (let [s (aget slots k)]
-                  (when (>= s 0)
-                    (aset r s (nth tup k)))))
-              (.add out r)))))
+              (when (loop [k 0]
+                      (if (< k limit)
+                        (let [s (aget slots k)]
+                          (if (or (< s 0) (unify-slot! r s (nth tup k)))
+                            (recur (inc k))
+                            false))
+                        true))
+                (.add out r))))))
       out)
 
     (and (vector? binding-form) (every? symbol? binding-form))
@@ -1350,11 +1388,14 @@
       (dotimes [i cnt]
         (let [^objects row (.get sols i)
               ^objects r (Arrays/copyOf row (int n-vars))]
-          (dotimes [k limit]
-            (let [s (aget slots k)]
-              (when (>= s 0)
-                (aset r s (nth value k)))))
-          (.add out r)))
+          (when (loop [k 0]
+                  (if (< k limit)
+                    (let [s (aget slots k)]
+                      (if (or (< s 0) (unify-slot! r s (nth value k)))
+                        (recur (inc k))
+                        false))
+                    true))
+            (.add out r))))
       out)
 
     :else (core/err :query/bad-binding "Unsupported binding form" {:binding binding-form})))
@@ -1497,22 +1538,28 @@
                                  p [gk g]]
                              (recur (inc i) (assoc! gm ck p) (conj! order p)))))))
                    (persistent! order)))]
-    ;; group values are already the plain find els; append aggregate results
-    (mapv (fn [[group-values ^ArrayList group-rows]]
-            (let [gc (.size group-rows)]
-              (into group-values
-                    (map (fn [el]
-                           (let [v-idx (long (:idx el))
-                                 vals-vec (loop [j 0, vs (transient [])]
-                                            (if (< j gc)
-                                              (let [v (aget ^objects (.get group-rows j) (int v-idx))]
-                                                (if (or (nil? v) (identical? v unbound))
-                                                  (recur (inc j) vs)
-                                                  (recur (inc j) (conj! vs v))))
-                                              (persistent! vs)))]
-                             (agg-apply el vals-vec))))
-                    agg-els)))
-          groups)))
+    (let [group-pos (into {} (map-indexed (fn [pos sym] [sym pos]) (filter symbol? els)))
+          resolved-els (mapv (fn [el]
+                               (if (symbol? el)
+                                 {:kind :group :pos (group-pos el)}
+                                 (assoc el :kind :agg :idx (long (var->idx (:var el))))))
+                             els)]
+      (mapv (fn [[group-values ^ArrayList group-rows]]
+              (let [gc (.size group-rows)]
+                (mapv (fn [el]
+                        (case (:kind el)
+                          :group (nth group-values (:pos el))
+                          :agg (let [v-idx (long (:idx el))
+                                     vals-vec (loop [j 0, vs (transient [])]
+                                                (if (< j gc)
+                                                  (let [v (aget ^objects (.get group-rows j) (int v-idx))]
+                                                    (if (or (nil? v) (identical? v unbound))
+                                                      (recur (inc j) vs)
+                                                      (recur (inc j) (conj! vs v))))
+                                                  (persistent! vs)))]
+                                 (agg-apply el vals-vec))))
+                      resolved-els)))
+            groups))))
 
 (defn- project-pull [db els ^ArrayList solutions with-idxs var->idx]
   (let [plain-idxs (mapv var->idx (filter symbol? els))

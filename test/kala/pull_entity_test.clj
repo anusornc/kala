@@ -261,3 +261,49 @@
       (let [from-second (vec (api/seek-datoms db :eavt
                                               [(:e (all 1)) (:a (all 1)) (:v (all 1))]))]
         (is (= (subvec all 1) from-second))))))
+
+(deftest pull-db-id-and-wildcard-precedence
+  (let [conn (load-fixture!)
+        {:keys [alice]} (fixture-ids (api/db conn))
+        db (api/db conn)]
+    (is (= {:db/id alice :person/name "Alice"}
+           (api/pull db [:db/id :person/name] alice)))
+    (is (= {:db/id alice :id alice :person/name "Alice"}
+           (api/pull db '[[:db/id :as :id] :person/name] alice)))
+    (let [doc (api/pull db '[{:person/friend [:person/name]} *] alice)]
+      (is (= "Bob" (get-in doc [:person/friend :person/name]))
+          "explicit nested spec before * must not be overwritten by wildcard"))))
+
+(deftest entity-ifn-two-arity-nil-absent-and-cyclic-touch
+  (let [conn (load-fixture!)
+        {:keys [alice carol]} (fixture-ids (api/db conn))
+        db (api/db conn)
+        ec (api/entity db carol)
+        ea (api/entity db alice)]
+    (is (nil? (:person/like ec)))
+    (is (nil? (:person/_friend ec)))
+    (is (= :fallback (ec :person/email :fallback)))
+    (is (= :fallback (get ec :person/like :fallback)))
+    (is (= "Alice" (ea :person/name :fallback)))
+    (testing "touch handles cyclic component refs without stack overflow"
+      (define! conn "c" :node/child :db.type/ref {:component true})
+      (let [r (api/transact conn [[:db/add "x" :node/child "y"]
+                                  [:db/add "y" :node/child "x"]])
+            x (get (:tempids r) "x")
+            y (get (:tempids r) "y")
+            touched (api/touch (api/entity (api/db conn) x))]
+        (is (= x (:db/id touched)))
+        (is (= y (get-in touched [:node/child :db/id])))
+        (is (= x (get-in touched [:node/child :node/child])))))))
+
+(deftest datoms-edge-cases-and-bytes-avet
+  (let [conn (load-fixture!)]
+    (define! conn "b" :doc/blob :db.type/bytes)
+    (let [r (api/transact conn [[:db/add "d" :doc/blob (byte-array [1 2 3])]])
+          d-eid (get (:tempids r) "d")
+          db (api/db conn)]
+      (is (empty? (api/datoms db :eavt [:no/such-ident])))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"interior nil"
+                            (api/datoms db :eavt [nil :person/name])))
+      (is (= [d-eid] (mapv :e (api/datoms db :avet [:doc/blob (byte-array [1 2 3])]))))
+      (is (seq (api/datoms db :vaet [:db.type/string]))))))

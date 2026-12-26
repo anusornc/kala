@@ -63,8 +63,8 @@
                     (or (nil? (.get ref))
                         (when (< i 50)
                           (System/gc)
-                          (byte-array (* 8 1024 1024)) ; churn to nudge the collector
-                          (wc/fetch cache (Object.) [:traffic] #(Object.))
+                          (let [_ (byte-array (* 8 1024 1024))]
+                            (wc/fetch cache (Object.) [:traffic] #(Object.)))
                           (recur (inc i)))))]
     (is collected "the per-key atom dies with its key (50 gc rounds should do it)")
     (is (some? (wc/per-key cache (Object.))) "the table still serves fresh keys")))

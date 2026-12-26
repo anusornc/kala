@@ -33,13 +33,35 @@
     (identical? y MIN-V) 1
     :else nil))
 
+(defn- bigint-like? [x]
+  (or (instance? clojure.lang.BigInt x)
+      (instance? java.math.BigInteger x)))
+
+(defn- canon-zero [x]
+  (cond
+    (and (instance? Double x) (zero? (double x))) 0.0
+    (and (instance? Float x) (zero? (float x))) (float 0.0)
+    :else x))
+
 (defn- cmp-val [x y]
   (or (cmp-sentinel x y)
-      (if (= (class x) (class y))
-        ;; Values of one attribute share a type; across types the string form
-        ;; gives a stable, arbitrary order so index scans never throw.
-        (try (compare x y) (catch Exception _ (compare (str x) (str y))))
-        (compare (str x) (str y)))))
+      (let [x (canon-zero x)
+            y (canon-zero y)]
+        (cond
+          (and (bytes? x) (bytes? y))
+          (java.util.Arrays/compareUnsigned ^bytes x ^bytes y)
+
+          (and (bigint-like? x) (bigint-like? y))
+          (compare (bigint x) (bigint y))
+
+          (= (class x) (class y))
+          (try (compare x y) (catch Exception _ (compare (str x) (str y))))
+
+          :else
+          (let [cx (if (bigint-like? x) "clojure.lang.BigInt" (.getName (class x)))
+                cy (if (bigint-like? y) "clojure.lang.BigInt" (.getName (class y)))
+                c (compare cx cy)]
+            (if (zero? c) (compare (str x) (str y)) c))))))
 
 (defn- cmp-long-val [x y]
   ;; Sentinel first: slice bounds arrive as Datoms with MIN-V in unfilled
@@ -60,7 +82,12 @@
       (let [c (cmp-long-val (.a ^Datom x) (.a ^Datom y))]
         (if (zero? c)
           (let [c (cmp-val (.v ^Datom x) (.v ^Datom y))]
-            (if (zero? c) (cmp-long-val (.tx ^Datom x) (.tx ^Datom y)) c))
+            (if (zero? c)
+              (let [c (cmp-long-val (.tx ^Datom x) (.tx ^Datom y))]
+                (if (zero? c)
+                  (Boolean/compare (boolean (.added ^Datom x)) (boolean (.added ^Datom y)))
+                  c))
+              c))
           c))
       c)))
 
@@ -70,7 +97,12 @@
       (let [c (cmp-long-val (.e ^Datom x) (.e ^Datom y))]
         (if (zero? c)
           (let [c (cmp-val (.v ^Datom x) (.v ^Datom y))]
-            (if (zero? c) (cmp-long-val (.tx ^Datom x) (.tx ^Datom y)) c))
+            (if (zero? c)
+              (let [c (cmp-long-val (.tx ^Datom x) (.tx ^Datom y))]
+                (if (zero? c)
+                  (Boolean/compare (boolean (.added ^Datom x)) (boolean (.added ^Datom y)))
+                  c))
+              c))
           c))
       c)))
 
@@ -80,7 +112,12 @@
       (let [c (cmp-val (.v ^Datom x) (.v ^Datom y))]
         (if (zero? c)
           (let [c (cmp-long-val (.e ^Datom x) (.e ^Datom y))]
-            (if (zero? c) (cmp-long-val (.tx ^Datom x) (.tx ^Datom y)) c))
+            (if (zero? c)
+              (let [c (cmp-long-val (.tx ^Datom x) (.tx ^Datom y))]
+                (if (zero? c)
+                  (Boolean/compare (boolean (.added ^Datom x)) (boolean (.added ^Datom y)))
+                  c))
+              c))
           c))
       c)))
 
@@ -90,7 +127,12 @@
       (let [c (cmp-long-val (.a ^Datom x) (.a ^Datom y))]
         (if (zero? c)
           (let [c (cmp-long-val (.e ^Datom x) (.e ^Datom y))]
-            (if (zero? c) (cmp-long-val (.tx ^Datom x) (.tx ^Datom y)) c))
+            (if (zero? c)
+              (let [c (cmp-long-val (.tx ^Datom x) (.tx ^Datom y))]
+                (if (zero? c)
+                  (Boolean/compare (boolean (.added ^Datom x)) (boolean (.added ^Datom y)))
+                  c))
+              c))
           c))
       c)))
 
@@ -196,9 +238,10 @@
 ;; ---- db values ---------------------------------------------------------------
 
 (defn empty-db [storage]
-  (let [datoms (into []
+  (let [boot-tx (eid/tx-eid bootstrap-t)
+        datoms (into []
                      (map (fn [[_ e a v]]
-                            (->Datom e (attr-eid a) v bootstrap-t true)))
+                            (->Datom e (attr-eid a) v boot-tx true)))
                      (bootstrap-tuples))
         schema-by-ident (into {}
                               (map (fn [spec]
@@ -272,7 +315,7 @@
         slot (fn [field fill]
                (let [i (field-pos field)]
                  (if (< i n) (comps i) fill)))]
-    (->Datom (slot :e MIN-V) (slot :a MIN-V) (slot :v MIN-V) (slot :tx Long/MIN_VALUE) true)))
+    (->Datom (slot :e MIN-V) (slot :a MIN-V) (slot :v MIN-V) (slot :tx Long/MIN_VALUE) false)))
 
 (defn- prefix-pred [index comps]
   ;; Runs once per datom on every slice; the indexed loop keeps it
@@ -312,7 +355,14 @@
 ;; strip-before-store is needed. Clojure maps cache their hashCode, so the
 ;; equality-keyed lookup is O(1) after the first touch of a db value.
 
-(def ^:private view-caches (weak-cache/make))
+(def ^:private view-caches (weak-cache/make-identity))
+
+(defn- canon-vmap-key [v]
+  (cond
+    (instance? java.math.BigInteger v) (bigint v)
+    (instance? Double v) (if (zero? (double v)) 0.0 v)
+    (instance? Float v) (if (zero? (float v)) (float 0.0) v)
+    :else v))
 
 (defn- attr-vec
   "The attribute's datoms as a flat vector in index order."
@@ -322,7 +372,7 @@
 
 (defn- attr-vmap [db a-id]
   (weak-cache/fetch view-caches db [:vmap a-id]
-                    #(group-by :v (attr-vec db :aevt a-id))))
+                    #(group-by (comp canon-vmap-key :v) (attr-vec db :aevt a-id))))
 
 (defn- attr-emap [db a-id]
   (weak-cache/fetch view-caches db [:emap a-id]
@@ -345,7 +395,7 @@
   [db a-id v]
   (if (bytes? v)
     (filter #(val= (:v ^Datom %) v) (attr-vec db :aevt a-id))
-    (get (attr-vmap db a-id) v [])))
+    (get (attr-vmap db a-id) (canon-vmap-key v) [])))
 
 (defn entity-datoms
   "All datoms of attribute a-id for entity e."
@@ -447,11 +497,24 @@
         _ (when (> n 3)
             (err :datoms/bad-components
                  "Index prefixes have at most e/a/v components" {:index index :components comps}))
+        _ (when (some nil? comps)
+            (err :datoms/bad-components
+                 "Index prefix cannot contain an interior nil" {:index index :components comps}))
         fields (vec (butlast (:fields (index-specs index))))
         a-res (fn [x] (:id (require-attr db x :transact/unknown-attribute)))
-        e-res (fn [x] (resolve-entid db x))
-        v-res (partial ref-entid db)
-        ;; resolve :a and :e slots first (:v needs the :a slot's attr id)
+        e-res (fn [x]
+                (let [r (resolve-entid db x)]
+                  (cond
+                    (nil? r) ::absent
+                    (int? r) r
+                    :else (err :datoms/bad-components
+                               "Entity component must be an entity id or ident"
+                               {:index index :component x}))))
+        v-res (fn [a-id v]
+                (if (and (= index :vaet) (nil? a-id) (keyword? v))
+                  (or (entid db v)
+                      (err :transact/unknown-ident "No entity with ident" {:ident v}))
+                  (ref-entid db a-id v)))
         pass1 (reduce (fn [acc i]
                         (assoc acc i
                                (case (fields i)
@@ -461,12 +524,14 @@
                       (vec (repeat n nil))
                       (range n))
         a-id (first (keep-indexed (fn [i r] (when (= :a (fields i)) r)) pass1))]
-    (reduce (fn [acc i]
-              (if (= ::v-pending (acc i))
-                (assoc acc i (v-res a-id (comps i)))
-                acc))
-            pass1
-            (range n))))
+    (if (some #(= ::absent %) pass1)
+      ::absent
+      (reduce (fn [acc i]
+                (if (= ::v-pending (acc i))
+                  (assoc acc i (v-res a-id (comps i)))
+                  acc))
+              pass1
+              (range n)))))
 
 ;; raw datoms from the requested position to the end of the index
 (defn- index-from [db index comps]
@@ -476,14 +541,19 @@
   (when-not (contains? index-specs index)
     (err :datoms/unknown-index "Unknown index" {:index index}))
   (let [comps (resolve-components db index components)]
-    (->> (index-from db index comps)
-         (filter (prefix-pred index comps))
-         (map (partial public-datom db)))))
+    (if (= ::absent comps)
+      ()
+      (->> (index-from db index comps)
+           (take-while (prefix-pred index comps))
+           (map (partial public-datom db))))))
 
 ;; seek-datoms: like datoms but WITHOUT the prefix filter — everything from
 ;; the requested position to the end of the index, for paging scans.
 (defn seek-datoms [db index components]
   (when-not (contains? index-specs index)
     (err :datoms/unknown-index "Unknown index" {:index index}))
-  (map (partial public-datom db)
-       (index-from db index (resolve-components db index components))))
+  (let [comps (resolve-components db index components)]
+    (if (= ::absent comps)
+      ()
+      (map (partial public-datom db)
+           (index-from db index comps)))))

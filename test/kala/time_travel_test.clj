@@ -315,3 +315,66 @@
         (is (= 1 @scans) "evicted early as-of cleanly re-replays on demand"))
       ;; Keep conn strongly reachable past all GC assertions
       (is (pos? (api/db-t (api/db conn)))))))
+
+(deftest compaction-and-same-tx-schema-ref-preserve-vaet-on-replay
+  (let [conn (fresh-conn)
+        r (api/transact conn
+                        [{:db/ident :p/name :db/valueType :db.type/string :db/cardinality :db.cardinality/one}
+                         {:db/ident :p/friend :db/valueType :db.type/ref :db/cardinality :db.cardinality/one}
+                         [:db/add "a" :p/name "Alice"]
+                         [:db/add "b" :p/name "Bob"]
+                         [:db/add "a" :p/friend "b"]])
+        alice (get (:tempids r) "a")
+        bob (get (:tempids r) "b")]
+    (testing "same-tx schema+ref replay preserves :vaet"
+      (let [rebuilt (time-travel/restore-db (api/db-storage (api/db conn)))]
+        (is (= [alice] (:p/_friend (api/pull rebuilt [:p/_friend] bob))))
+        (is (= [alice] (mapv :e (api/datoms rebuilt :vaet [bob :p/friend]))))))
+    (testing "compacted store replay preserves :vaet"
+      (api/compact conn)
+      (let [rebuilt (time-travel/restore-db (api/db-storage (api/db conn)))]
+        (is (= [alice] (:p/_friend (api/pull rebuilt [:p/_friend] bob))))
+        (is (= [alice] (mapv :e (api/datoms rebuilt :vaet [bob :p/friend]))))))))
+
+(deftest same-tx-assert-and-retract-both-appear-in-history
+  (let [conn (fresh-conn)]
+    (define! conn "n" :person/name :db.type/string)
+    (let [r0 (api/transact conn [[:db/add "a" :person/name "Alice"]])
+          alice (get (:tempids r0) "a")
+          _ (api/transact conn [[:db/add alice :person/name "Bob"]
+                                [:db/retract alice :person/name "Bob"]])
+          hist (api/history (api/db conn))
+          bob-ds (vec (filter #(and (= :person/name (:a %)) (= "Bob" (:v %)))
+                              (api/datoms hist :eavt [alice])))]
+      (is (= 2 (count bob-ds)))
+      (is (= #{true false} (set (map :added bob-ds)))))))
+
+(deftest speculative-with-never-poisons-replay-cache
+  (let [conn (fresh-conn)]
+    (define! conn "n" :person/name :db.type/string)
+    (let [db0 (api/db conn)
+          spec (:db-after (api/with db0 [[:db/add "s" :person/name "Spec"]]))]
+      (assert-error :db/view-not-writable (api/history spec))
+      (assert-error :db/view-not-writable (api/as-of spec (api/db-t spec)))
+      (api/transact conn [[:db/add "r" :person/name "Real"]])
+      (is (= #{"Real"}
+             (qv (api/history (api/db conn)) '[:find ?n :where [_ :person/name ?n]]))))))
+
+(deftest since-zero-sees-bootstrap-and-rejects-negative-t
+  (let [conn (fresh-conn)
+        db (api/db conn)]
+    (is (seq (api/datoms (api/since db 0) :eavt [])))
+    (assert-error :db/bad-t (api/since db -1))))
+
+(deftest restore-next-idx-tracks-ref-value-tempids
+  (let [conn (fresh-conn)]
+    (define! conn "n" :person/name :db.type/string)
+    (define! conn "f" :person/friend :db.type/ref)
+    (let [r1 (api/transact conn [[:db/add "a" :person/name "Alice"]])
+          alice (get (:tempids r1) "a")
+          r2 (api/transact conn [[:db/add alice :person/friend "phantom"]])
+          phantom (get (:tempids r2) "phantom")
+          rebuilt (time-travel/restore-db (api/db-storage (api/db conn)))
+          r3 (api/with rebuilt [[:db/add "new" :person/name "New"]])
+          new-eid (get (:tempids r3) "new")]
+      (is (not= phantom new-eid)))))

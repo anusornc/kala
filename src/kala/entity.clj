@@ -15,39 +15,48 @@
     (let [v (lookup db eid k)]
       (if (nil? v) default v)))
   clojure.lang.IFn
-  (invoke [_ k] (lookup db eid k)))
+  (invoke [_ k] (lookup db eid k))
+  (invoke [this k default] (.valAt this k default)))
 
 (defn- lookup [db eid k]
   (cond
     (= k :db/id) eid
     (and (keyword? k) (core/reverse-attr? k))
     (let [ident (core/reverse-attr k)
-          attr (core/require-attr db ident :transact/unknown-attribute)]
-      (map (fn [e] (->Entity db e))
-           (core/referrers db attr eid)))
+          attr (core/require-attr db ident :transact/unknown-attribute)
+          refs (core/referrers db attr eid)]
+      (when (seq refs)
+        (map (fn [e] (->Entity db e)) refs)))
     :else
     (when-some [attr (core/attribute db k)]
-      (let [many? (core/many-attr? attr)
-            vs (map :v (core/entity-datoms db (:id attr) (core/resolve-entid db eid)))]
-        (if (= :db.type/ref (:value-type attr))
-          (let [es (map (fn [v] (->Entity db v)) vs)]
-            (if many? es (first es)))
-          (if many? (vec vs) (first vs)))))))
+      (when-some [resolved (core/resolve-entid db eid)]
+        (let [many? (core/many-attr? attr)
+              vs (map :v (core/index-slice db :eavt [resolved (:id attr)]))]
+          (when (seq vs)
+            (if (= :db.type/ref (:value-type attr))
+              (let [es (map (fn [v] (->Entity db v)) vs)]
+                (if many? es (first es)))
+              (if many? (vec vs) (first vs)))))))))
 
 (defn entity
   "A lazy navigable entity value."
   [db eid]
   (->Entity db eid))
 
-;; Components expand to nested plain maps; other references stay entity ids,
-;; keeping touch results serializable.
+(defn- touch* [db eid visited]
+  (let [resolved (core/resolve-entid db eid)]
+    (if (and resolved (contains? visited resolved))
+      eid
+      (let [visited' (if resolved (conj visited resolved) visited)]
+        (core/materialize db eid
+                          (fn [attr v]
+                            (if (and (= :db.type/ref (:value-type attr)) (:component? attr))
+                              (if (contains? visited' v)
+                                v
+                                (touch* db v visited'))
+                              v)))))))
 
 (defn touch
   "Expand an entity into a plain map, loading its component tree."
   [^Entity e]
-  (let [db (.db e)]
-    (core/materialize db (.eid e)
-                      (fn [attr v]
-                        (if (and (= :db.type/ref (:value-type attr)) (:component? attr))
-                          (touch (->Entity db v))
-                          v)))))
+  (touch* (.db e) (.eid e) #{}))

@@ -22,7 +22,7 @@
                 (get @segments id)))
             (list-segments [_]
               (locking lock
-                (keys @segments)))
+                (vec (keys @segments))))
             (append-log [_ entry]
               (locking lock
                 (let [t (:t entry)]

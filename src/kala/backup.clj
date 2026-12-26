@@ -38,8 +38,7 @@
 (defn- encode-v [v]
   (cond
     (instance? Float v) (tagged-literal 'kala/float (Float/toString v))
-    ;; float renders 1.5 readably but reads back as a Double — the stored
-    ;; class is part of the value contract (:db.type/float validates Float)
+    (instance? java.math.BigInteger v) (bigint v)
     (bytes? v)          (tagged-literal 'kala/bytes (.encodeToString (Base64/getEncoder) v))
     (instance? java.net.URI v) (tagged-literal 'kala/uri (str v))
     :else v))
@@ -53,6 +52,27 @@
                   "Export carries a tag no reader knows"
                   {:tag tag})))
     v))
+
+(defn- encode-checkpoint [{:keys [t next-idx datoms]}]
+  {:kala/checkpoint true
+   :t t
+   :next-idx next-idx
+   :datoms (mapv (fn [[e a v tx added]] [e a (encode-v v) tx added]) datoms)})
+
+(defn- decode-checkpoint [entry]
+  (when-not (and (map? entry) (:kala/checkpoint entry)
+                 (int? (:t entry)) (int? (:next-idx entry)) (vector? (:datoms entry)))
+    (core/err :backup/bad-entry
+              "Backup checkpoint record is malformed"
+              {:entry (pr-str entry)}))
+  {:kala/checkpoint true
+   :t (:t entry)
+   :next-idx (:next-idx entry)
+   :datoms (mapv (fn [[e a v tx added]] [e a (decode-v v) tx added]) (:datoms entry))})
+
+(defn- read-checkpoint [storage]
+  (let [s (storage/get-segment storage storage/checkpoint-segment-id)]
+    (when (storage/valid-checkpoint? s) s)))
 
 (defn- encode-entry [{:keys [t datoms]}]
   {:t t
@@ -84,47 +104,64 @@
 ;; ---- the four operations -------------------------------------------------------
 
 (defn export-log
-  "Write the storage log as EDN, one entry per line, to out (a path, file,
-  stream, or Writer). :from-t/:to-t bound the range; the default is the
-  whole log. Returns {:entries n :from-t :to-t} (nil bounds for an empty
-  log). The output is the migration format: import-log consumes it, and a
-  re-export of an imported store is byte-identical."
+  "Write the storage log (and compaction checkpoint when present in range)
+  as EDN, one record per line, to out (a path, file, stream, or Writer).
+  :from-t/:to-t bound the range; the default is the whole store. Returns
+  {:entries n :from-t :to-t} (plus :checkpoint-t when a checkpoint was
+  exported). A re-export of an imported store is byte-identical."
   ([storage out] (export-log storage out {}))
   ([storage out {:keys [from-t to-t] :or {from-t 0 to-t Long/MAX_VALUE}}]
    (with-writer out
      (fn [^Writer w]
-       (let [entries (storage/log-scan storage from-t to-t)]
+       (let [ckpt (let [c (read-checkpoint storage)]
+                    (when (and c (<= from-t (:t c) to-t)) c))
+             scan-from (if ckpt (max from-t (inc (:t ckpt))) from-t)
+             entries (if (<= scan-from to-t)
+                       (storage/log-scan storage scan-from to-t)
+                       [])]
+         (when ckpt
+           (.write w (str (pr-str (encode-checkpoint ckpt)) "\n")))
          (doseq [entry entries]
            (.write w (str (pr-str (encode-entry entry)) "\n")))
-         {:entries (count entries)
-          :from-t (:t (first entries))
-          :to-t (:t (last entries))})))))
+         (cond-> {:entries (count entries)
+                  :from-t (or (:t ckpt) (:t (first entries)))
+                  :to-t (or (:t (last entries)) (:t ckpt))}
+           ckpt (assoc :checkpoint-t (:t ckpt))))))))
 
 (defn import-log
-  "Append log entries read from in (a path, file, stream, or Reader) into
-  storage. Entries append in file order and the backend's monotonicity
-  guard holds the line: importing over a store whose last t reaches an
-  entry's t raises :storage/non-monotonic-t, so an overlap can never
-  silently overwrite. Returns {:entries n :from-t :to-t}."
+  "Import log entries (and an optional leading compaction checkpoint) read
+  from in (a path, file, stream, or Reader) into storage. Entries append in
+  file order and the backend's monotonicity guard holds the line: importing
+  over a store whose last t reaches an entry's t raises
+  :storage/non-monotonic-t, so an overlap can never silently overwrite.
+  Returns {:entries n :from-t :to-t} (plus :checkpoint-t when imported)."
   [storage in]
   (with-reader in
     (fn [^Reader r]
-      ;; line-seq wants a BufferedReader; the borrowed-reader path may hand
-      ;; us any Reader
       (reduce (fn [acc line]
                 (if (re-matches #"\s*" line)
                   acc
-                  ;; :default keeps unknown tags as literals so decode-entry
-                  ;; raises the store's own :backup/unknown-tag kind instead
-                  ;; of the EDN reader's generic refusal
-                  (let [entry (decode-entry (edn/read-string {:readers readers
-                                                              :default tagged-literal}
-                                                             line))]
-                    (storage/append-log storage entry)
-                    (-> acc
-                        (update :entries inc)
-                        (assoc :from-t (or (:from-t acc) (:t entry))
-                               :to-t (:t entry))))))
+                  (let [raw (edn/read-string {:readers readers
+                                              :default tagged-literal}
+                                             line)]
+                    (if (and (map? raw) (:kala/checkpoint raw))
+                      (let [ckpt (decode-checkpoint raw)
+                            existing-ckpt (read-checkpoint storage)
+                            existing-last (or (:t (last (storage/log-scan storage 0 Long/MAX_VALUE)))
+                                              (:t existing-ckpt))]
+                        (storage/check-monotonic-t (:t ckpt) existing-last)
+                        (storage/put-segment storage storage/checkpoint-segment-id ckpt)
+                        (storage/prune-log! storage (:t ckpt))
+                        (-> acc
+                            (assoc :checkpoint-t (:t ckpt)
+                                   :from-t (or (:from-t acc) (:t ckpt))
+                                   :to-t (:t ckpt))))
+                      (let [entry (decode-entry raw)]
+                        (storage/append-log storage entry)
+                        (-> acc
+                            (update :entries inc)
+                            (assoc :from-t (or (:from-t acc) (:t entry))
+                                   :to-t (:t entry))))))))
               {:entries 0 :from-t nil :to-t nil}
               (line-seq (java.io.BufferedReader. r))))))
 
@@ -158,33 +195,43 @@
        (= (count (:datoms ea)) (count (:datoms eb)))
        (every? (fn [[x y]] (datoms= x y)) (map vector (:datoms ea) (:datoms eb)))))
 
+(defn- checkpoints= [ca cb]
+  (and (= (:t ca) (:t cb))
+       (= (:next-idx ca) (:next-idx cb))
+       (entries= ca cb)))
+
 (defn verify-storage
-  "Do two storages hold the same log (within :from-t/:to-t, default the
-  whole log)? Returns {:match? true :entries n :from-t :to-t}, or
-  {:match? false :reason :entry-count | :t-sequence | :entry-content} with
-  the first divergence named — :at-t where the content or sequence splits,
-  :expected/:actual counts for the count case. Verification reads both
-  logs in full; it never mutates either side."
+  "Do two storages hold the same checkpoint and log (within :from-t/:to-t,
+  default the whole store)? Returns {:match? true :entries n :from-t :to-t},
+  or {:match? false :reason :checkpoint | :entry-count | :t-sequence | :entry-content}
+  with the first divergence named."
   ([a b] (verify-storage a b {}))
   ([a b {:keys [from-t to-t] :or {from-t 0 to-t Long/MAX_VALUE}}]
-   (let [ea (storage/log-scan a from-t to-t)
-         eb (storage/log-scan b from-t to-t)]
-     (cond
-       (not= (count ea) (count eb))
-       {:match? false :reason :entry-count
-        :expected (count ea) :actual (count eb)}
+   (let [ca (let [c (read-checkpoint a)] (when (and c (<= from-t (:t c) to-t)) c))
+         cb (let [c (read-checkpoint b)] (when (and c (<= from-t (:t c) to-t)) c))]
+     (if (and (or ca cb) (not (and ca cb (checkpoints= ca cb))))
+       {:match? false :reason :checkpoint
+        :expected (:t ca) :actual (:t cb)}
+       (let [scan-from (if ca (max from-t (inc (:t ca))) from-t)
+             ea (if (<= scan-from to-t) (storage/log-scan a scan-from to-t) [])
+             eb (if (<= scan-from to-t) (storage/log-scan b scan-from to-t) [])]
+         (cond
+           (not= (count ea) (count eb))
+           {:match? false :reason :entry-count
+            :expected (count ea) :actual (count eb)}
 
-       (not= (mapv :t ea) (mapv :t eb))
-       {:match? false :reason :t-sequence
-        :at-t (first (for [[x y] (map vector (map :t ea) (map :t eb))
-                           :when (not= x y)] x))}
+           (not= (mapv :t ea) (mapv :t eb))
+           {:match? false :reason :t-sequence
+            :at-t (first (for [[x y] (map vector (map :t ea) (map :t eb))
+                               :when (not= x y)] x))}
 
-       :else
-       (if-some [at-t (first (for [[x y] (map vector ea eb)
-                                   :when (not (entries= x y))]
-                               (:t x)))]
-         {:match? false :reason :entry-content :at-t at-t}
-         {:match? true
-          :entries (count ea)
-          :from-t (:t (first ea))
-          :to-t (:t (last ea))})))))
+           :else
+           (if-some [at-t (first (for [[x y] (map vector ea eb)
+                                       :when (not (entries= x y))]
+                                   (:t x)))]
+             {:match? false :reason :entry-content :at-t at-t}
+             (cond-> {:match? true
+                      :entries (count ea)
+                      :from-t (or (:t ca) (:t (first ea)))
+                      :to-t (or (:t (last ea)) (:t ca))}
+               ca (assoc :checkpoint-t (:t ca))))))))))

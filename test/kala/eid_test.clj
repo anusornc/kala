@@ -8,8 +8,8 @@
             [kala.eid :as eid]))
 
 (deftest allocation-round-trips-through-restore
-  (testing "user-alloc-index inverts alloc-user-eid, across the block boundary"
-    (doseq [n [0 1 1023 1024 1025 4095 4096]]
+  (testing "user-alloc-index inverts alloc-user-eid, across the block boundary and past 2^20"
+    (doseq [n [0 1 1023 1024 1025 4095 4096 1048575 1048576 1048577 5000000]]
       (is (= (inc n) (eid/user-alloc-index (eid/alloc-user-eid n))))))
   (testing "replay restores a counter that continues allocation without collision"
     (let [n 5000

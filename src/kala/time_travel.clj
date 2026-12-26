@@ -25,31 +25,41 @@
 ;; instances that are NOT reference-identical to the compiled true/false
 ;; literals — so true?/false? (identity checks) would misclassify them.
 ;; Compare by value and canonicalize.
+(defn- canon-bool [v]
+  (if (instance? Boolean v) (boolean v) v))
+
 (defn- raw->datom [[e a v tx added]]
-  (core/->Datom e a v tx (= added true)))
+  (core/->Datom e a (canon-bool v) tx (= added true)))
 
-;; Restore the user allocation counter by taking the max over every datom's
-;; entity slot: an allocated eid always appears in the e-slot of the entry
-;; that created it, so a whole-log max cannot miss one. kala.eid's
-;; user-alloc-index is the packing's own inverse; value slots are skipped.
 (defn- restore-next-idx [db datoms]
-  (if-some [n (transduce (comp (map (fn [^Datom d] (.e d)))
-                               (keep eid/user-alloc-index))
-                         max 0 datoms)]
-    (assoc-in db [::core/next-idx 1] (max n (get-in db [::core/next-idx 1] 0)))
-    db))
+  (let [n (reduce (fn [mx ^Datom d]
+                    (let [mx (if-some [ei (eid/user-alloc-index (.e d))]
+                               (max mx ei)
+                               mx)]
+                      (if (core/ref-datom? db d)
+                        (if-some [vi (eid/user-alloc-index (.v d))]
+                          (max mx vi)
+                          mx)
+                        mx)))
+                  (get-in db [::core/next-idx 1] 0)
+                  datoms)]
+    (assoc-in db [::core/next-idx 1] n)))
 
-;; Apply one log entry's datoms to a db value. history? keeps retraction
-;; entries as visible datoms (added=false) instead of applying them as
-;; removals. The checkpoint entry (kala.compaction) rides the same path.
 (defn- apply-entry [db {:keys [t datoms]} history?]
-  (let [datoms (mapv raw->datom datoms)]
-    (-> (reduce (fn [db ^Datom d]
-                  (if (or history? (.added d))
-                    (tx/update-indexes db conj d)
-                    (tx/retract-from-indexes db d)))
-                db datoms)
-        (tx/derive-schema datoms)
+  (let [datoms (mapv raw->datom datoms)
+        db1 (-> (reduce (fn [db ^Datom d]
+                          (if (or history? (.added d))
+                            (tx/update-indexes db conj d)
+                            (tx/retract-from-indexes db d)))
+                        db datoms)
+                (tx/derive-schema datoms))
+        eavt (::core/eavt db1)
+        db2 (reduce (fn [db ^Datom d]
+                      (if (and (core/ref-datom? db1 d) (contains? eavt d))
+                        (update db ::core/vaet conj d)
+                        db))
+                    db1 datoms)]
+    (-> db2
         (restore-next-idx datoms)
         (assoc ::core/t t))))
 
@@ -160,14 +170,18 @@
                 (or (.get r)
                     (do (.remove lru ek) nil))))
         stripped (or hit
-                     (let [built (dissoc (replay storage up-to-t history?) ::core/storage)
-                           actual-ek [up-to-t history? (::core/base-t built)]]
-                       (locking lru
-                         (or (when-some [^SoftReference r (.get lru actual-ek)]
-                               (.get r))
-                             (do (.put lru actual-ek (SoftReference. built))
-                                 built)))))]
+                     (let [built (dissoc (replay storage up-to-t history?) ::core/storage)]
+                       (if (< (::core/t built) up-to-t)
+                         built
+                         (let [actual-ek [up-to-t history? (::core/base-t built)]]
+                           (locking lru
+                             (or (when-some [^SoftReference r (.get lru actual-ek)]
+                                   (.get r))
+                                 (do (.put lru actual-ek (SoftReference. built))
+                                     built)))))))]
     (assoc stripped ::core/storage storage)))
+
+(declare since)
 
 (defn as-of
   "The db value as of transaction t (a t counter or a tx entity id).
@@ -175,6 +189,8 @@
   the checkpoint's base — those entries no longer exist, and a silently
   wrong answer would misstate what the db believed."
   [db t]
+  (when (::core/speculative? db)
+    (core/err :db/view-not-writable "Cannot call as-of on a speculative db" {:t (::core/t db)}))
   (let [t (normalize-t t)]
     (when (< t core/bootstrap-t)
       (core/err :db/bad-t "t is before the bootstrap transaction" {:t t}))
@@ -190,7 +206,10 @@
                   {:t (::core/t db) :base base}))
       (if (>= t (::core/t db))
         db
-        (cached-replay storage t false base)))))
+        (let [replayed (cached-replay storage t false base)]
+          (if-some [st (::core/since-t db)]
+            (since replayed st)
+            replayed))))))
 
 (defn since
   "A view of the db exposing only datoms asserted after t (a t counter or a
@@ -198,18 +217,19 @@
   remain current. Views are read-only: transact/with reject them."
   [db t]
   (let [t (normalize-t t)]
-    (-> (reduce (fn [db index]
-                  (let [{:keys [set cmp]} (core/index-specs index)]
-                    (assoc db set
-                           ;; datoms carry tx entity ids; tx-eid is
-                           ;; monotonic in t (see kala.eid/tx-eid), so
-                           ;; the packed longs compare directly
-                           (into (sorted-set-by cmp)
-                                 (filter (fn [^Datom d] (> (.tx d) (eid/tx-eid t)))
-                                         (get db set))))))
-                db
-                (keys core/index-specs))
-        (assoc ::core/view :since))))
+    (when (< t 0)
+      (core/err :db/bad-t "t must be non-negative" {:t t}))
+    (let [eff-t (if-some [prev (::core/since-t db)] (max prev t) t)]
+      (-> (reduce (fn [db index]
+                    (let [{:keys [set cmp]} (core/index-specs index)]
+                      (assoc db set
+                             (into (sorted-set-by cmp)
+                                   (filter (fn [^Datom d] (> (.tx d) (eid/tx-eid eff-t)))
+                                           (get db set))))))
+                  db
+                  (keys core/index-specs))
+          (assoc ::core/view :since
+                 ::core/since-t eff-t)))))
 
 (defn history
   "The db value containing every assertion and retraction ever transacted,
@@ -217,20 +237,26 @@
   surviving datoms plus the full post-compaction story — the trail below
   the base is pruned with the log (ADR-0008)."
   [db]
+  (when (::core/speculative? db)
+    (core/err :db/view-not-writable "Cannot call history on a speculative db" {:t (::core/t db)}))
   (let [storage (::core/storage db)
         base (live-base db storage)]
     (when (and base (< (::core/t db) base))
       (core/err :db/pruned-t
                 "History before the compaction base is pruned"
                 {:t (::core/t db) :base base}))
-    (cached-replay storage (::core/t db) true base)))
+    (let [replayed (cached-replay storage (::core/t db) true base)]
+      (if-some [st (::core/since-t db)]
+        (since replayed st)
+        replayed))))
 
 (defn db-with
   "Speculative transaction: applies tx-data against a db value and returns
   the report {:db-before :db-after :t :tx-data :tempids} without touching
   storage or the connection."
   [db tx-data]
-  (dissoc (tx/transact-report db tx-data) :raw-datoms))
+  (-> (dissoc (tx/transact-report db tx-data) :raw-datoms)
+      (update :db-after assoc ::core/speculative? true)))
 
 (defn restore-db
   "Rebuild the current db value from the complete storage log. Opening an

@@ -618,3 +618,35 @@
                         :in $ ?x :where [?e :item/name "dup"]]
                       db nil))))
       (is (= a-eid (ffirst (api/q '[:find ?e :where [?e :item/ref ?b] [?b :item/ref :tag/a]] db)))))))
+
+(deftest aggregate-preserves-find-column-order-and-builtins-handle-bytes-and-in-unification
+  (let [conn (fresh-conn)]
+    (define! conn "n" :emp/name :db.type/string)
+    (define! conn "d" :emp/dept :db.type/string)
+    (define! conn "b" :emp/blob :db.type/bytes)
+    (api/transact conn [[:db/add "a" :emp/name "A"] [:db/add "a" :emp/dept "eng"] [:db/add "a" :emp/blob (byte-array [1 2])]
+                        [:db/add "b" :emp/name "B"] [:db/add "b" :emp/dept "eng"] [:db/add "b" :emp/blob (byte-array [1 2])]
+                        [:db/add "c" :emp/name "C"] [:db/add "c" :emp/dept "ops"] [:db/add "c" :emp/blob (byte-array [3 4])]])
+    (let [db (api/db conn)]
+      (testing "aggregates before or between grouping vars keep exact :find order"
+        (is (= #{[2 "eng"] [1 "ops"]}
+               (set (api/q '[:find (count ?e) ?dept :where [?e :emp/dept ?dept]] db))))
+        (is (= #{["eng" 2 "eng"] ["ops" 1 "ops"]}
+               (set (api/q '[:find ?dept (count ?e) ?dept :where [?e :emp/dept ?dept]] db)))))
+      (testing "= and not= compare byte arrays by content"
+        (is (= #{["A" "B"] ["B" "A"]}
+               (set (api/q '[:find ?n1 ?n2
+                             :where [?e1 :emp/name ?n1] [?e1 :emp/blob ?b1]
+                                    [?e2 :emp/name ?n2] [?e2 :emp/blob ?b2]
+                                    [(= ?b1 ?b2)] [(not= ?e1 ?e2)]]
+                           db)))))
+      (testing "duplicate :in var unifies instead of overwriting"
+        (is (= #{["eng"]}
+               (set (api/q '[:find ?d :in $ ?d [?d ...] :where [_ :emp/dept ?d]]
+                           db "eng" ["ops" "eng"]))))
+        (is (= #{}
+               (set (api/q '[:find ?d :in $ ?d [?d ...] :where [_ :emp/dept ?d]]
+                           db "eng" ["ops"])))))
+      (testing "non-symbol collection binding raises :query/bad-binding"
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Collection binding"
+                              (api/q '[:find ?n :in $ [123 ...] :where [_ :emp/name ?n]] db [1 2])))))))

@@ -147,10 +147,8 @@
         (is (instance? Float (:thing/float rich)))
         (is (= (float 1.5) (:thing/float rich)))
         (is (= 2.25 (:thing/double rich)))
-        ;; = false, not (false? ...) — file-storage values ride Java
-        ;; serialization, whose Boolean instances are not the compiled
-        ;; false literal (the identity check time-travel.clj documents)
-        (is (= false (:thing/bool rich)))
+        (is (false? (:thing/bool rich)))
+        (is (= :no (if (:thing/bool rich) :yes :no)))
         (is (= the-instant (:thing/instant rich)))
         (is (= the-uuid (:thing/uuid rich)))
         (is (= the-uri (:thing/uri rich)))
@@ -254,3 +252,23 @@
           b (memory/empty-storage)
           with-blanks (str "\n\n" (slurp out) "\n\n")]
       (is (pos? (:entries (backup/import-log b (java.io.StringReader. with-blanks))))))))
+
+(deftest backup-round-trips-compacted-store
+  (let [a (build-store! {:storage :memory})
+        base (:t (api/compact (:conn a)))
+        _ (api/transact (:conn a) [[:db/add "post" :thing/s "after-compact"]])
+        s (api/db-storage (api/db (:conn a)))
+        b-path (tmp-dir)
+        b-storage (file/open-storage b-path)
+        rep (backup/copy-storage s b-storage)]
+    (is (= base (:checkpoint-t rep)))
+    (is (= 1 (:entries rep)))
+    (is (:match? (backup/verify-storage s b-storage)))
+    (let [b (api/connect {:storage :file :path b-path})
+          db-b (api/db b)]
+      (is (= (project (api/db (:conn a))) (project db-b)))
+      (is (= #{"anchor" "hello\nworld" "after-compact"}
+             (set (map first (api/q '[:find ?s :where [_ :thing/s ?s]] db-b)))))
+      (testing "reverse ref index survives compacted backup restore"
+        (is (= [(:rich-eid a)]
+               (:thing/_other (api/pull db-b [:thing/_other] (:eid a)))))))))

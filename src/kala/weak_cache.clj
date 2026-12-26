@@ -9,23 +9,62 @@
   storage handle, so a replay cache strips the handle before storing and
   re-assocs the live one on the way out; read views over a db value reference
   only datoms, so they need no stripping."
-  (:import [java.util Collections WeakHashMap]))
+  (:import [java.lang.ref ReferenceQueue WeakReference]
+           [java.util Collections HashMap WeakHashMap]))
+
+(defprotocol ^:private CacheTable
+  (-per-key [this k]))
+
+(defn- make-weak-id-key [k ^ReferenceQueue q]
+  (let [h (System/identityHashCode k)]
+    (proxy [WeakReference] [k q]
+      (hashCode [] h)
+      (equals [other]
+        (or (identical? this other)
+            (and (instance? WeakReference other)
+                 (let [mine (.get ^WeakReference this)
+                       theirs (.get ^WeakReference other)]
+                   (and (some? mine) (identical? mine theirs)))))))))
 
 (defn make
-  "A fresh cache table."
+  "A fresh value-keyed weak cache table."
   []
   (Collections/synchronizedMap (WeakHashMap.)))
+
+(defn make-identity
+  "A fresh identity-keyed weak cache table. Keys match by reference identity
+  (System/identityHashCode and identical?) so large immutable maps never pay
+  a structural hashCode scan on lookup."
+  []
+  (let [m (HashMap.)
+        q (ReferenceQueue.)
+        expunge! (fn []
+                   (loop []
+                     (when-some [dead (.poll q)]
+                       (.remove m dead)
+                       (recur))))]
+    (reify CacheTable
+      (-per-key [_ k]
+        (locking m
+          (expunge!)
+          (let [probe (make-weak-id-key k nil)]
+            (or (.get m probe)
+                (let [a (atom {})]
+                  (.put m (make-weak-id-key k q) a)
+                  a))))))))
 
 (defn per-key
   "The per-key entry atom of key k — one atom holds all of the key's entries
   so they are replaced together and die together. Public for kala.weak-cache-test,
   which pins the dying-together property."
-  [^java.util.Map cache k]
-  (locking cache
-    (or (.get cache k)
-        (let [a (atom {})]
-          (.put cache k a)
-          a))))
+  [cache k]
+  (if (satisfies? CacheTable cache)
+    (-per-key cache k)
+    (locking cache
+      (or (.get ^java.util.Map cache k)
+          (let [a (atom {})]
+            (.put ^java.util.Map cache k a)
+            a)))))
 
 (defn fetch
   "The cached value for [key k, entry-key ek], building it through build

@@ -53,8 +53,8 @@
 
 ;; write temp -> fsync -> atomic rename -> fsync parent dir: callers observe
 ;; a complete file or none at all, never a partial write
-(defn- write-obj [^File f obj]
-  (let [tmp (File/createTempFile "seg" ".tmp" (.getParentFile f))]
+(defn- write-obj [^File tmp-dir ^File f obj]
+  (let [tmp (File/createTempFile "seg" ".tmp" tmp-dir)]
     (try
       (let [fos (FileOutputStream. tmp)]
         (try
@@ -123,7 +123,8 @@
   [path]
   (let [lock (Object.)
         root (io/file path)
-        _ (doseq [^File d [root (io/file root "segments") (io/file root "log")]]
+        tmp-dir (io/file root ".tmp")
+        _ (doseq [^File d [root (io/file root "segments") (io/file root "log") tmp-dir]]
             (.mkdirs d))
         ckpt-base (checkpoint-base-t root)
         ;; cold start: one directory scan derives last-t (raised to the
@@ -136,7 +137,7 @@
         s (reify storage/Storage
             (put-segment [this id data]
               (locking lock
-                (write-obj (segment-file root id) data)
+                (write-obj tmp-dir (segment-file root id) data)
                 (when (= id storage/checkpoint-segment-id)
                   (storage/record-checkpoint-base!
                    this (when (storage/valid-checkpoint? data) (:t data))))
@@ -149,17 +150,19 @@
               (locking lock
                 (->> (list-dir-files! (io/file root "segments"))
                      (filter #(.isFile ^File %))
-                     (filter #(not (re-matches #".*\.tmp\z" (.getName ^File %))))
                      (map (fn [^File f]
                             (java.net.URLDecoder/decode (.getName f) "UTF-8")))
                      vec)))
             (append-log [_ entry]
               (locking lock
-                (let [t (:t entry)]
+                (let [t (:t entry)
+                      target (log-file root t)]
                   (storage/check-monotonic-t t @last-t)
-                  ;; last-t advances only when the entry is acked — a failed write
-                  ;; leaves the held value untouched, so the retry contract holds
-                  (write-obj (log-file root t) entry)
+                  (when (.exists target)
+                    (throw (ex-info "Log :t already exists on disk"
+                                    {:kala/error :storage/non-monotonic-t
+                                     :t t :last-t t})))
+                  (write-obj tmp-dir target entry)
                   (reset! last-t t)
                   :ok)))
             (log-scan [_ from-t to-t]
@@ -171,17 +174,13 @@
               (locking lock
                 (let [targets (filterv #(<= % up-to-t) (log-ts root))]
                   (doseq [t targets]
-                    ;; a failed delete leaves a replay-ignored file, not a corrupt
-                    ;; store — replay starts after the checkpoint's base — but the
-                    ;; ceiling this prunes toward would silently stop shrinking, so
-                    ;; surface it
                     (let [f (log-file root t)]
                       (when (and (.exists f) (not (.delete f)))
                         (throw (ex-info "Log prune failed to delete an entry file"
                                         {:kala/error :storage/prune-failed
                                          :t t :file (str f)})))))
-                  ;; the held last-t must not regress below the pruned-up-to t even
-                  ;; when the pruned range held every entry in the log
+                  (when (seq targets)
+                    (fsync-dir (io/file root "log")))
                   (swap! last-t max up-to-t)
                   (count targets)))))]
     (storage/record-checkpoint-base! s (when (pos? ckpt-base) ckpt-base))

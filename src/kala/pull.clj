@@ -75,30 +75,39 @@
 (defn- pull-entity* [db pattern e]
   (if (:wildcard? pattern)
     (core/materialize db e)
-    (reduce (fn [m spec]
-              (if (:wildcard? spec)
-                (merge m (core/materialize db e))
-                (if-some [[k v] (if (:reverse? spec)
-                                  (pull-reverse db e spec)
-                                  (pull-forward db e spec))]
-                  (assoc m k v)
-                  m)))
-            {:db/id e}
-            (:specs pattern))))
+    (let [specs (:specs pattern)
+          base (if (some :wildcard? specs)
+                 (core/materialize db e)
+                 {:db/id e})]
+      (reduce (fn [m spec]
+                (if (:wildcard? spec)
+                  m
+                  (if-some [[k v] (if (:reverse? spec)
+                                    (pull-reverse db e spec)
+                                    (pull-forward db e spec))]
+                    (assoc m k v)
+                    m)))
+              base
+              specs))))
 
 (defn- pull-forward [db e spec]
-  (let [{:keys [attr opts pattern]} spec
-        attr-map (core/require-attr db attr :pull/unknown-attribute)
-        vs (map :v (core/entity-datoms db (:id attr-map) (core/resolve-entid db e)))
-        vs (if-some [lim (:limit opts)] (take lim vs) vs)
-        vals (if pattern
-               (mapv (fn [v] (pull-entity* db pattern v)) vs)
-               (vec vs))
-        absent? (empty? vals)
-        v (cond absent? nil
-                (core/many-attr? attr-map) vals
-                :else (first vals))]
-    (finish-attr spec absent? v)))
+  (let [{:keys [attr opts pattern]} spec]
+    (if (= :db/id attr)
+      (finish-attr spec false e)
+      (let [attr-map (core/require-attr db attr :pull/unknown-attribute)
+            resolved (core/resolve-entid db e)
+            vs (if resolved
+                 (map :v (core/index-slice db :eavt [resolved (:id attr-map)]))
+                 [])
+            vs (if-some [lim (:limit opts)] (take lim vs) vs)
+            vals (if pattern
+                   (mapv (fn [v] (pull-entity* db pattern v)) vs)
+                   (vec vs))
+            absent? (empty? vals)
+            v (cond absent? nil
+                    (core/many-attr? attr-map) vals
+                    :else (first vals))]
+        (finish-attr spec absent? v)))))
 
 (defn- pull-reverse [db e spec]
   (let [{:keys [attr opts pattern]} spec
